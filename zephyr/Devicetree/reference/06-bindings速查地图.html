@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>参考 06 · bindings 速查地图</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Reference · 参考文档</p>
+  <h1>bindings 速查地图</h1>
+  <p class="sub">compatible 匹配、三步工作、属性类型、搜索路径——一张图查完。</p>
+  <p class="meta">配套课程：<a href="../lessons/0006-bindings-compatible的锁芯.html">第 6 课</a> · 来源：<a href="https://docs.zephyrproject.org/latest/build/dts/bindings-intro.html">Introduction to Devicetree Bindings</a></p>
+</header>
+
+<h2>一句话本质</h2>
+<blockquote>
+  binding 是描述「compatible 为某字符串的节点长什么样」的 YAML 文件。构建系统用它<strong>匹配节点 → 校验属性 → 生成 C 宏</strong>。
+</blockquote>
+
+<h2>三步工作流水线</h2>
+<div class="pipeline">
+  <div class="pipe-stage">
+    <div class="st">① 匹配</div>
+    <div class="io">compatible 字符串一致</div>
+    <div class="tool">多 compatible 按顺序取首个匹配</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">② 校验</div>
+    <div class="io">required / type / min-max / enum</div>
+    <div class="tool">不合格 → 构建报错</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">③ 生成宏</div>
+    <div class="io">devicetree_generated.h</div>
+    <div class="tool">驱动用 DT_* 宏读取</div>
+  </div>
+</div>
+
+<h2>最小 binding 模板</h2>
+<pre><code>description: 一句话说明这个外设是什么
+
+compatible: "vendor,device"
+
+include: [其他-binding.yaml]   # 可选：继承公共属性
+
+properties:
+  reg:
+    required: true
+  some-number:
+    type: int
+    default: 42
+    min: 0
+    max: 100
+  some-switch:
+    type: boolean
+  some-text:
+    type: string
+
+child-binding:   # 可选：无 compatible 的子节点规则
+  properties:
+    gpios:
+      type: phandle-array
+      required: true</code></pre>
+
+<h2>常用属性类型速查</h2>
+<table>
+  <thead><tr><th>type</th><th>DTS 写法示例</th><th>典型用途</th></tr></thead>
+  <tbody>
+    <tr><td><code>int</code></td><td><code>current-speed = &lt;115200&gt;</code></td><td>波特率、阈值等单值</td></tr>
+    <tr><td><code>boolean</code></td><td><code>single-wire;</code></td><td>功能开关</td></tr>
+    <tr><td><code>string</code></td><td><code>label = "User LD1"</code></td><td>名称、标签</td></tr>
+    <tr><td><code>phandle</code></td><td><code>clocks = &lt;&amp;pll&gt;</code></td><td>引用单个节点</td></tr>
+    <tr><td><code>phandle-array</code></td><td><code>gpios = &lt;&amp;gpiof 9 GPIO_ACTIVE_HIGH&gt;</code></td><td>GPIO、pinctrl、中断</td></tr>
+    <tr><td><code>array</code></td><td><code>div-m = &lt;8&gt;</code></td><td>整数数组</td></tr>
+    <tr><td><code>uint8-array</code></td><td><code>local-mac-address = [...]</code></td><td>字节序列</td></tr>
+  </tbody>
+</table>
+
+<h2>搜索路径（必须 dts/bindings 子目录）</h2>
+<table>
+  <thead><tr><th>来源</th><th>路径</th></tr></thead>
+  <tbody>
+    <tr><td>Zephyr 仓库</td><td><code>zephyr/dts/bindings/</code></td></tr>
+    <tr><td>应用</td><td><code>&lt;app&gt;/dts/bindings/</code></td></tr>
+    <tr><td>DTS_ROOT</td><td><code>${DTS_ROOT}/dts/bindings/</code></td></tr>
+    <tr><td>Module</td><td>module.yml 声明 <code>dts_root</code> 的目录</td></tr>
+  </tbody>
+</table>
+<p>文件名惯例 = compatible 字符串 + <code>.yaml</code>（如 <code>"ti,tmp112"</code> → <code>ti,tmp112.yaml</code>）。</p>
+
+<h2>常见报错长相</h2>
+<table>
+  <thead><tr><th>报错 / 现象</th><th>原因与对策</th></tr></thead>
+  <tbody>
+    <tr><td><code>compatible 'xxx' has no matching binding</code></td><td>compatible 拼写错，或 YAML 没放进 dts/bindings 子目录</td></tr>
+    <tr><td>「属性 required 缺失」类报错</td><td>binding 里 <code>required: true</code> 的属性没写（如 usart 缺 <code>pinctrl-0</code>）</td></tr>
+    <tr><td>属性类型不匹配报错</td><td>如 int 属性写成了字符串；对照 binding 的 <code>type:</code> 改</td></tr>
+    <tr><td>子节点属性不认识</td><td>查父节点 binding 的 <code>child-binding:</code> 段</td></tr>
+  </tbody>
+</table>
+
+<h2>新增外接芯片四件套</h2>
+<ol>
+  <li><strong>节点</strong>（dts / overlay）：<code>compatible</code> + <code>reg</code> + <code>status = "okay"</code></li>
+  <li><strong>binding</strong>（YAML）：描述节点属性（Zephyr 自带或自己写）</li>
+  <li><strong>驱动</strong>（C）：读 binding 生成的宏操作硬件（另一门课）</li>
+  <li><strong>Kconfig</strong>：<code>CONFIG_xxx=y</code> 把驱动编进来</li>
+</ol>
+
+<footer>
+  <p>Devicetree 教学工作区 · <a href="../lessons/0006-bindings-compatible的锁芯.html">第 6 课</a> · <a href="05-overlay速查地图.html">参考 05</a></p>
+</footer>
+
+</body>
+</html>

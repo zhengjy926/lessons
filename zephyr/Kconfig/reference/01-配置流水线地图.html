@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>参考 01 · Zephyr 配置流水线地图</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Reference · 参考文档</p>
+  <h1>Zephyr 配置流水线地图</h1>
+  <p class="sub">Kconfig 世界的"一张图"：谁定义、谁赋值、谁计算、谁消费。随时回来查。</p>
+  <p class="meta">配套课程：<a href="../lessons/0001-配置流水线.html">第 1 课 · 配置流水线</a> · 权威来源：<a href="https://docs.zephyrproject.org/latest/build/kconfig/index.html">Zephyr Kconfig 文档</a></p>
+</header>
+
+<h2>一句话本质</h2>
+<blockquote>
+  Kconfig 是<strong>编译期配置系统</strong>。开发者用 Kconfig 文件声明"系统里有哪些可配置项（符号）"；构建时由板级 <code>_defconfig</code> 和应用 <code>prj.conf</code> 提供选择；Kconfig 工具算出每个符号的最终值，输出 <code>.config</code> 与 <code>autoconf.h</code>；C 代码用 <code>#ifdef</code> / <code>IS_ENABLED()</code> 读取，把没用到的功能<strong>编译掉</strong>以省空间。
+</blockquote>
+
+<h2>配置流水线（本工作区的地基）</h2>
+
+<div class="pipeline">
+  <div class="pipe-stage">
+    <div class="st">① 定义者</div>
+    <div class="io">Kconfig 文件：声明符号、类型、默认、依赖</div>
+    <div class="tool">开发者 / 内核 / 驱动 / 板级</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">② 选择者</div>
+    <div class="io">_defconfig + prj.conf：CONFIG_XXX=y</div>
+    <div class="tool">板级维护者 + 你</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">③ 计算者</div>
+    <div class="io">合并、算默认、查依赖、检查合法性</div>
+    <div class="tool">Kconfig 工具（Kconfiglib）</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">④ 产出</div>
+    <div class="io">zephyr/.config + autoconf.h</div>
+    <div class="tool">构建目录 build/ 里</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">⑤ 消费</div>
+    <div class="io">C 代码 #ifdef CONFIG_XXX</div>
+    <div class="tool">编译器预处理</div>
+  </div>
+</div>
+
+<div class="warn"><strong>新手最大误区</strong>：以为 <code>CONFIG_XXX</code> 是在 <code>prj.conf</code> 里"发明"的。不对——<code>prj.conf</code> 只是<strong>赋值</strong>；符号必须先由某个 Kconfig 文件<strong>定义</strong>过，你赋值得上才算数。给不存在的符号赋值，Kconfig 会打警告。</div>
+
+<h2>关键文件速查</h2>
+<table>
+  <thead>
+    <tr><th>文件</th><th>谁写</th><th>作用</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>Kconfig</code> / <code>Kconfig.*</code></td><td>开发者</td><td><strong>定义符号</strong>：类型、提示、默认值、依赖。散布在内核、驱动、SoC、板级各处。</td></tr>
+    <tr><td><code>&lt;BOARD&gt;_defconfig</code></td><td>板级维护者</td><td>板子的默认配置：<code>CONFIG_XXX=y</code>。决定"这块板默认开了什么"。</td></tr>
+    <tr><td><code>Kconfig.defconfig</code></td><td>板级维护者</td><td>给<strong>不可见符号</strong>设默认值（<code>_defconfig</code> 对不可见符号无效，只能走这里）。</td></tr>
+    <tr><td><code>prj.conf</code></td><td>你（应用）</td><td>应用要开/改什么。<strong>优先级最高</strong>，覆盖板级默认。</td></tr>
+    <tr><td><code>zephyr/.config</code></td><td>构建生成</td><td>合并后的最终配置（人可读）。<code>menuconfig</code> 改的就是它。只要它比各配置文件新，就会优先被复用。</td></tr>
+    <tr><td><code>autoconf.h</code></td><td>构建生成</td><td><code>#define CONFIG_XXX ...</code>，喂给 C 编译器。<strong>你从不在源码里写它</strong>，它由构建生成并自动包含。</td></tr>
+  </tbody>
+</table>
+
+<h2>初始配置的合并（优先级从低到高）</h2>
+<ol>
+  <li><code>&lt;BOARD&gt;_defconfig</code> —— 板级默认</li>
+  <li>CMake 缓存里的 <code>CONFIG_*</code> 项</li>
+  <li>应用配置（默认 <code>prj.conf</code>；可用 <code>CONF_FILE</code> 换成别的文件）</li>
+</ol>
+<div class="note"><strong>优先级</strong>：后写的覆盖先写的 → <code>prj.conf</code> 里设的值<strong>压过</strong>板级 <code>_defconfig</code>。这就是"在 prj.conf 里覆盖板级默认"的机制。</div>
+
+<h2>符号属性速查（Kconfig 语法）</h2>
+<table>
+  <thead>
+    <tr><th>语法</th><th>作用</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>config FOO</code></td><td>定义一个符号（配置项）</td></tr>
+    <tr><td><code>bool / string / int / hex</code></td><td>类型。bool 只有 y/n；string 是字符串；int/hex 是数字</td></tr>
+    <tr><td><code>prompt "..."</code>（或 <code>bool "..."</code>）</td><td>显示给用户的文本。<strong>有 prompt = 可见符号</strong>，才能被配置文件/用户设置</td></tr>
+    <tr><td><code>default &lt;expr&gt;</code></td><td>默认值。用户没改时生效；bool 默认 n</td></tr>
+    <tr><td><code>depends on &lt;expr&gt;</code></td><td>依赖。条件不满足则符号隐藏、也不合法</td></tr>
+    <tr><td><code>select FOO</code></td><td>反向依赖：本符号为 y 时强制 FOO 为 y。慎用</td></tr>
+    <tr><td><code>imply FOO</code></td><td>弱化版 select：只是建议默认，不强制</td></tr>
+    <tr><td><code>menuconfig FOO</code></td><td>把依赖它的子选项收进独立菜单（仅显示效果）</td></tr>
+    <tr><td><code>choice ... endchoice</code></td><td>单选组：只能选其中一个</td></tr>
+    <tr><td><code>menu ... endmenu</code> / <code>if ... endif</code> / <code>source "..."</code></td><td>菜单结构 / 条件块 / 包含其它 Kconfig 文件</td></tr>
+    <tr><td><code>help</code></td><td>帮助文本（menuconfig 里按 ? 看）</td></tr>
+  </tbody>
+</table>
+
+<h2>关键命令</h2>
+<table>
+  <thead>
+    <tr><th>命令 / 位置</th><th>作用</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>west build -t menuconfig</code></td><td>交互式配置界面（终端里改配置）</td></tr>
+    <tr><td><code>west build -t guiconfig</code></td><td>图形化配置界面</td></tr>
+    <tr><td><code>build/zephyr/.config</code></td><td>看合并后的最终配置（人读）</td></tr>
+    <tr><td><code>build/zephyr/include/generated/autoconf.h</code></td><td>看给 C 用的配置头文件</td></tr>
+    <tr><td><a href="https://docs.zephyrproject.org/latest/kconfig.html">Kconfig 搜索页（在线）</a></td><td>查任意 CONFIG_XXX 的定义、默认、依赖</td></tr>
+  </tbody>
+</table>
+
+<h2>术语表（本课程统一用语）</h2>
+<table>
+  <thead>
+    <tr><th>术语</th><th>含义</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>符号 symbol</td><td>一个配置项，最终表现为 <code>CONFIG_XXX</code></td></tr>
+    <tr><td>可见 / 不可见符号</td><td>有没有 <code>prompt</code>。有则用户可改；没有则只能靠 default/select 间接决定</td></tr>
+    <tr><td>提示 prompt</td><td>显示给用户的文本（menuconfig 里看到的选项文字）</td></tr>
+    <tr><td>默认值 default</td><td>用户没改时符号取的值</td></tr>
+    <tr><td>依赖 depends on</td><td>符号合法的前提条件</td></tr>
+    <tr><td>选择 select / imply</td><td>反向依赖，别的符号把你拉起来</td></tr>
+    <tr><td>单选 choice</td><td>一组里只能选一个</td></tr>
+    <tr><td>合并配置 .config</td><td>构建目录里合并后的最终配置（人读）</td></tr>
+    <tr><td>配置头 autoconf.h</td><td>构建生成的头文件（喂给编译器）</td></tr>
+  </tbody>
+</table>
+
+<footer>Kconfig 教学工作区 · 参考文档 01 · 数据来自 <a href="https://docs.zephyrproject.org/latest/build/kconfig/setting.html">Zephyr Docs · Setting Kconfig values</a> 与 <a href="https://docs.zephyrproject.org/latest/build/kconfig/index.html">Configuration System (Kconfig)</a></footer>
+
+</body>
+</html>

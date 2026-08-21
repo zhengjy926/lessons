@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>参考 01 · 编译流水线地图</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Reference · 参考文档</p>
+  <h1>编译流水线地图</h1>
+  <p class="sub">一次编译从 <code>.c</code> 到 <code>.elf</code> 的完整旅程——本课程的地图，随时回来查。</p>
+  <p class="meta">配套课程：<a href="../lessons/0001-编译之旅总览.html">第 1 课 · 编译之旅总览</a></p>
+</header>
+
+<h2>四阶段模型</h2>
+<p>GCC/Clang 的编译固定由四个阶段组成，<strong>顺序不可颠倒</strong>：</p>
+
+<div class="pipeline">
+  <div class="pipe-stage">
+    <div class="st">① 预处理</div>
+    <div class="io">.c → .i</div>
+    <div class="tool">cpp / cc1 -E</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">② 编译</div>
+    <div class="io">.i → .s</div>
+    <div class="tool">cc1 / clang -cc1</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">③ 汇编</div>
+    <div class="io">.s → .o</div>
+    <div class="tool">as / llvm-mc</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">④ 链接</div>
+    <div class="io">.o → .elf/.hex/.bin</div>
+    <div class="tool">ld / lld / armlink</div>
+  </div>
+</div>
+
+<p>权威出处：<a href="https://gcc.gnu.org/onlinedocs/gcc/Overall-Options.html">GCC Manual · Options Controlling the Kind of Output</a>："Compilation can involve up to four stages: preprocessing, compilation proper, assembly and linking, always in that order."</p>
+
+<h2>每阶段做什么、产出什么</h2>
+<table>
+  <thead>
+    <tr><th>阶段</th><th>输入 → 输出</th><th>本质工作</th><th>产物特征</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>① 预处理<br><code>-E</code></td>
+      <td><code>.c → .i</code></td>
+      <td>纯文本替换：展开 <code>#include</code>、<code>#define</code>、条件编译、删注释</td>
+      <td>仍是 C 文本，但膨胀几十倍；不含任何 <code>#</code> 指令</td>
+    </tr>
+    <tr>
+      <td>② 编译<br><code>-S</code></td>
+      <td><code>.i → .s</code></td>
+      <td>语法分析→中间表示→优化→生成汇编（本课程黑盒核心）</td>
+      <td>汇编文本，<strong>地址全部是占位/相对</strong>，跨文件引用靠符号名</td>
+    </tr>
+    <tr>
+      <td>③ 汇编<br><code>-c</code></td>
+      <td><code>.s → .o</code></td>
+      <td>把汇编文本逐条翻译成机器码，打包进 ELF 容器</td>
+      <td><strong>ELF 可重定位文件</strong>：机器码 + 符号表 + 重定位表</td>
+    </tr>
+    <tr>
+      <td>④ 链接<br>（无 <code>-c</code>）</td>
+      <td><code>.o → .elf</code></td>
+      <td>合并多个 <code>.o</code>，按链接脚本定地址，解析符号、填重定位</td>
+      <td><strong>ELF 可执行文件</strong>：section 有最终地址，重定位消失</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>“编译”阶段（②）内部——黑盒的三段</h2>
+<p>这一课之后的课程要拆解的部分。所有现代编译器都分三段：</p>
+
+<div class="pipeline">
+  <div class="pipe-stage">
+    <div class="st">前端 Front-end</div>
+    <div class="io">.i → AST → IR</div>
+    <div class="tool">词法 + 语法 + 语义分析</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">中端 Middle-end</div>
+    <div class="io">IR → IR'（优化）</div>
+    <div class="tool">几十个优化 pass</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">后端 Back-end</div>
+    <div class="io">IR' → .s</div>
+    <div class="tool">指令选择 / 寄存器分配 / 调度</div>
+  </div>
+</div>
+
+<table>
+  <thead>
+    <tr><th></th><th>GCC</th><th>Clang / armclang (LLVM)</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>前端产物</td><td>GENERIC → GIMPLE（树状三地址码）</td><td>AST → LLVM IR</td></tr>
+    <tr><td>中端优化</td><td>SSA 形式的 GIMPLE pass 序列</td><td>LLVM IR pass 序列</td></tr>
+    <tr><td>后端</td><td>RTL → 机器描述匹配</td><td>SelectionDAG / GlobalISel</td></tr>
+    <tr><td>查看 dump</td><td><code>-fdump-tree-*</code> / <code>-fdump-rtl-*</code></td><td><code>-emit-llvm</code> / <code>-S -O2</code></td></tr>
+  </tbody>
+</table>
+
+<div class="note"><strong>要点</strong>：你手上的 <code>armclang</code> 与原生 <code>clang</code> 同属 LLVM 系，中端/后端完全相同，仅配置（CPU/ABI/链接脚本）不同。所以在 clang 上学到的一切，直接适用于你的 Keil 工具链。</div>
+
+<h2>用哪个工具看哪个东西</h2>
+<table>
+  <thead>
+    <tr><th>想干什么</th><th>GNU 系 (gcc)</th><th>LLVM 系 (clang)</th><th>Arm (armclang)</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>看每阶段执行的真实命令</td><td colspan="3"><code>-v</code> / <code>-###</code></td></tr>
+    <tr><td>反汇编（看机器码+汇编）</td><td><code>objdump -d</code></td><td><code>llvm-objdump -d</code></td><td><code>fromelf --text -c</code></td></tr>
+    <tr><td>看 ELF section / 符号 / 重定位</td><td><code>readelf -S/-s/-r</code></td><td><code>llvm-readelf -S/-s/-r</code></td><td><code>fromelf --text -v</code></td></tr>
+    <tr><td>看代码/数据体积</td><td><code>size</code></td><td><code>llvm-size</code></td><td><code>fromelf --text -z</code></td></tr>
+    <tr><td>生成烧录文件</td><td><code>objcopy -O binary</code></td><td><code>llvm-objcopy</code></td><td><code>fromelf --bin</code></td></tr>
+  </tbody>
+</table>
+
+<h2>ELF 目标文件里有什么（③的产物）</h2>
+<p>一个 <code>.o</code>（ELF 可重定位文件）的核心：</p>
+<ul>
+  <li><strong>ELF 头</strong>：文件格式魔法数、架构（ARM）、类型（REL）</li>
+  <li><strong>Section</strong>：<code>.text</code>（代码）、<code>.data</code>（已初始化数据）、<code>.bss</code>（未初始化数据）、<code>.symtab</code>（符号表）、<code>.strtab</code>（字符串）、<code>.rel.text</code>（重定位表）</li>
+  <li><strong>符号表</strong>：每个函数/变量，记录 类型(函数/对象)、绑定(全局/局部)、所在 section、段内偏移</li>
+  <li><strong>重定位表</strong>：记录"这个位置还缺一个地址，等链接器来填"，如 <code>R_ARM_THM_CALL</code>（函数调用）、<code>R_ARM_THM_MOVW_ABS_NC</code>（加载变量地址）</li>
+</ul>
+<div class="tip"><strong>一句话</strong>：编译/汇编只负责"生成代码并记下欠账"，链接才负责"还账（填地址）"。</div>
+
+<footer>
+  <p>参考 01 · 编译流水线地图 — <a href="../lessons/00-索引.html">课程索引</a> · <a href="02-术语表.html">术语表</a> · 有疑问随时问你的老师（Copilot）。</p>
+</footer>
+
+</body>
+</html>

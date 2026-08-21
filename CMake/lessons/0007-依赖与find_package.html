@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 7 课 · 依赖与 find_package：把第三方库接进工程</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0007 · CMake 教学工作区</p>
+  <h1>依赖与 find_package：把第三方库接进工程</h1>
+  <p class="sub">真实工程几乎都依赖第三方库（驱动、SDK、算法库）。本课搞清 CMake 接入依赖的<strong>三种方式</strong>，重点拆穿 <code>find_package</code> 这个"看着像魔法"的命令。</p>
+  <p class="meta">预计 30 分钟 · 需要终端 · C 类比：<a href="../reference/03-用C的眼睛看CMake.html">参考 03</a> · 术语：<a href="../reference/02-CMake术语表.html">术语表</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：学完你能看懂任何工程里 <code>find_package</code> 在做什么（不再当魔法），并亲手用三种方式把一个"第三方库"接进工程。</div>
+
+<h2>1 · 原理：接入依赖的三种方式</h2>
+<p>用 C 的思维想：你的程序要"用别人的代码"，无非三种途径——</p>
+
+<table>
+  <thead>
+    <tr><th>CMake 方式</th><th>C 类比</th><th>什么时候用</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>① <code>add_subdirectory</code></strong><br>把库源码放进工程，一起构建</td>
+      <td>你手里有别人的 <code>.c</code>，直接编译它</td>
+      <td>库是源码交付（vendor 驱动、你 git 下来的源码）。第 3/4 课已会</td>
+    </tr>
+    <tr>
+      <td><strong>② <code>find_package</code></strong><br>让 CMake 在系统里"找"已装好的包</td>
+      <td>链接一个已安装的 <code>.lib/.a</code> + 用它的 <code>.h</code></td>
+      <td>库已安装/提供（Qt、系统库、商用 SDK）。<strong>本课核心</strong></td>
+    </tr>
+    <tr>
+      <td><strong>③ <code>FetchContent</code></strong><br>配置期从 git 拉取，然后 <code>add_subdirectory</code></td>
+      <td>先 <code>git clone</code> 别人的源码再编译</td>
+      <td>依赖的源码托管在 git，想自动拉取（CI、CMake 原生依赖管理）</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>三者最后都殊途同归：给你一个 <strong>target</strong>（第 3 课的思维），用 <code>target_link_libraries</code> 接上即可——include 路径、链接库都会传递。</p>
+
+<h2>2 · 拆穿 find_package：它到底在做什么</h2>
+<p><code>find_package(XXX)</code> 不是魔法，它只做两件事：<strong>按规则找一个文件，然后执行/加载它</strong>。有两种模式：</p>
+
+<div class="pipeline">
+  <div class="pipe-stage">
+    <div class="st">模块模式</div>
+    <div class="io">找 FindXXX.cmake</div>
+    <div class="tool">在 CMAKE_MODULE_PATH 里找</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">配置模式（现代）</div>
+    <div class="io">找 XXXConfig.cmake</div>
+    <div class="tool">在安装前缀/CMAKE_PREFIX_PATH 里找</div>
+  </div>
+</div>
+
+<ul>
+  <li><strong>模块模式</strong>：执行你（或 CMake 内置）的 <code>FindXXX.cmake</code> 脚本，由它去探测库的位置。适合"库里没有自带 CMake 支持"的情况。</li>
+  <li><strong>配置模式</strong>：找库自己<strong>打包时生成的</strong> <code>XXXConfig.cmake</code>（用第 9 步 Tutorial 的 <code>install(EXPORT)</code> 产生）。现代库基本都用这种。</li>
+</ul>
+
+<p>无论哪种模式，成功的"产出"通常是一个 <strong>IMPORTED target</strong>，名字遵循 <code>XXX::XXX</code> 约定（如 <code>MyLib::MyLib</code>）。你可以像用自己创建的 target 一样链接它：</p>
+<pre><code>find_package(MyLib REQUIRED)          <span class="cmt"># 找到 → 提供 MyLib::MyLib</span>
+target_link_libraries(app PRIVATE MyLib::MyLib)   <span class="cmt"># 直接当普通 target 用</span></code></pre>
+
+<div class="note"><strong>REQUIRED 的意思</strong>：找不到就<strong>报错中止配置</strong>。不带 REQUIRED 则找不到时只是跳过（常配合 <code>if(XXX_FOUND)</code> 判断）。你读工程时看到 <code>if(XXX_FOUND)</code> 就明白：这是"可选依赖"。</div>
+
+<h2>3 · 动手 A：labs/0007（模块模式 + 自定义 Find 模块）</h2>
+<p>我们造一个"第三方库"（纯头文件的 <code>third_party/mylib/</code>），再写一个查找模块 <code>cmake/FindMyLib.cmake</code>，让 consumer 用 <code>find_package(MyLib REQUIRED)</code> 找到它：</p>
+
+<p><strong>cmake/FindMyLib.cmake</strong>（find_package 会执行它）：</p>
+<pre><code>find_path(MYLIB_INCLUDE_DIR mylib.h          <span class="cmt"># 在候选路径里找 mylib.h</span>
+    PATHS ${CMAKE_CURRENT_LIST_DIR}/../third_party/mylib/include)
+
+if(NOT TARGET MyLib::MyLib)                   <span class="cmt"># 提供 IMPORTED target</span>
+    add_library(MyLib::MyLib INTERFACE IMPORTED)
+    set_target_properties(MyLib::MyLib PROPERTIES
+        INTERFACE_INCLUDE_DIRECTORIES "${MYLIB_INCLUDE_DIR}")
+endif()
+set(MyLib_FOUND TRUE)                          <span class="cmt"># find_package 看这个变量判断成功</span></code></pre>
+
+<p><strong>CMakeLists.txt</strong>（consumer）：</p>
+<pre><code>list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")  <span class="cmt"># 告诉 CMake 去哪找 Find 模块</span>
+find_package(MyLib REQUIRED)
+add_executable(consumer src/main.c)
+target_link_libraries(consumer PRIVATE MyLib::MyLib)   <span class="cmt"># include 路径自动来</span></code></pre>
+
+<p>执行并运行：</p>
+<pre><code>cd f:\note\CMake\labs\0007
+cmake -S . -B build -G Ninja
+cmake --build build
+.\build\consumer.exe      <span class="cmt"># → double(21) = 42</span></code></pre>
+
+<div class="warn"><strong>亲手做两个实验</strong>：
+<ol>
+  <li>把 <code>find_package(MyLib REQUIRED)</code> 改成 <code>find_package(MyLib)</code>，再把 <code>FindMyLib.cmake</code> 里的 <code>FATAL_ERROR</code> 那行去掉——看看"不 REQUIRED + 找不到"时会发生什么（悄悄不找，链接才报错）。</li>
+  <li>改 <code>FindMyLib.cmake</code> 里的 PATHS 指向一个不存在的目录 → 触发 <code>FATAL_ERROR</code>，体会"REQUIRED 即报错"。</li>
+</ol></div>
+
+<h2>4 · 动手 B（可选）：FetchContent 从 git 拉取（labs/0007_fetch）</h2>
+<p>演示用<strong>本地 git 仓库</strong>模拟远程（离线可复现；真实工程把 <code>GIT_REPOSITORY</code> 换成 GitHub 地址即可）：</p>
+<pre><code>include(FetchContent)
+FetchContent_Declare(
+    mylib_local
+    GIT_REPOSITORY ${CMAKE_CURRENT_SOURCE_DIR}/../mylib_local   <span class="cmt"># 真实项目写 https://github.com/...</span>
+    GIT_TAG main
+)
+FetchContent_MakeAvailable(mylib_local)   <span class="cmt"># 拉取 + add_subdirectory</span>
+
+add_executable(fetch_consumer src/main.c)
+target_link_libraries(fetch_consumer PRIVATE mylib_local)</code></pre>
+<pre><code>cd f:\note\CMake\labs\0007_fetch\consumer
+cmake -S . -B build -G Ninja    <span class="cmt"># 配置期自动 git clone 依赖</span>
+cmake --build build
+.\build\fetch_consumer.exe      <span class="cmt"># → triple(14) = 42</span></code></pre>
+<p>拉下来的源码在 <code>build/_deps/mylib_local-src/</code>——去翻翻，这就是"配置期下载依赖"的落盘位置。</p>
+
+<h2>5 · 精读推荐（本课的原始资料）</h2>
+<ul>
+  <li><strong>必读</strong>：官方 <a href="https://cmake.org/cmake/help/latest/guide/tutorial/Finding%20Dependencies.html">Tutorial Step 10</a>（Finding Dependencies）与 <a href="https://cmake.org/cmake/help/latest/guide/using-dependencies/index.html">Using Dependencies Guide</a>。</li>
+  <li><strong>命令</strong>：<a href="https://cmake.org/cmake/help/latest/command/find_package.html">find_package()</a>、<a href="https://cmake.org/cmake/help/latest/module/FetchContent.html">FetchContent</a>、<a href="https://cmake.org/cmake/help/latest/command/find_path.html">find_path()</a>。</li>
+</ul>
+
+<h2>6 · 小测验（凭记忆回答，再点选项看反馈）</h2>
+<div class="quiz">
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q1</p>
+    <p class="qtext">find_package(MyLib) 的"模块模式"会做什么？</p>
+    <div class="choices">
+      <button class="choice">A. 直接编译 MyLib 源码</button>
+      <button class="choice">B. 找并执行 FindMyLib.cmake</button>
+      <button class="choice">C. 下载 MyLib 到本地</button>
+      <button class="choice">D. 什么都不做</button>
+    </div>
+    <p class="feedback">B。模块模式 = 在 CMAKE_MODULE_PATH 找 FindMyLib.cmake 并执行它；配置模式 = 找库自带的 MyLibConfig.cmake。它不编译也不下载。</p>
+  </div>
+
+  <div class="question" data-correct="3">
+    <p class="qnum">Q2</p>
+    <p class="qtext">find_package(MyLib REQUIRED) 的 REQUIRED 意思是？</p>
+    <div class="choices">
+      <button class="choice">A. 必须用最新版本</button>
+      <button class="choice">B. 必须下载源码</button>
+      <button class="choice">C. 必须用配置模式</button>
+      <button class="choice">D. 找不到就报错中止</button>
+    </div>
+    <p class="feedback">D。REQUIRED = 找不到就 FATAL_ERROR 中止配置；不带则找不到时跳过，常配合 if(XXX_FOUND) 做"可选依赖"。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q3</p>
+    <p class="qtext">IMPORTED target（如 MyLib::MyLib）和普通 target 的区别是？</p>
+    <div class="choices">
+      <button class="choice">A. 前者不负责构建，只描述"已存在的东西"</button>
+      <button class="choice">B. 前者必须自己写源码</button>
+      <button class="choice">C. 两者没有任何区别</button>
+      <button class="choice">D. 前者不能链接</button>
+    </div>
+    <p class="feedback">A。IMPORTED target 描述"外部已存在的目标"（头文件路径、链接库），不参与构建；用法上和普通 target 一样可 target_link_libraries。</p>
+  </div>
+
+  <div class="question" data-correct="2">
+    <p class="qnum">Q4</p>
+    <p class="qtext">FetchContent_MakeAvailable(依赖) 内部大致做了什么？</p>
+    <div class="choices">
+      <button class="choice">A. 只下载，不构建</button>
+      <button class="choice">B. 只找已安装的包</button>
+      <button class="choice">C. 拉取源码 + add_subdirectory</button>
+      <button class="choice">D. 生成二进制发布包</button>
+    </div>
+    <p class="feedback">C。MakeAvailable = 配置期拉取（git clone 到 build/_deps）+ 把它 add_subdirectory 进工程，依赖的 target 随之可用。</p>
+  </div>
+
+</div>
+
+<div class="q-callout note"><strong>有问题就问</strong>：find_package 的两种模式、REQUIRED 语义、IMPORTED target，是读真实工程的关键钥匙。最后一课 <strong>阅读/维护已有工程</strong> 会把前 7 课串起来，专治真实项目里的常见坑。</div>
+
+<footer>
+  <p>CMake 教学工作区 · <a href="../reference/01-构建系统概念地图.html">概念地图</a> · <a href="../reference/03-用C的眼睛看CMake.html">用 C 的眼睛看 CMake</a> · 实验在 <code>labs/0007/</code> 与 <code>labs/0007_fetch/</code></p>
+</footer>
+
+</body>
+</html>

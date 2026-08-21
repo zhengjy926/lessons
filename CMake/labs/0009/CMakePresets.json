@@ -1,0 +1,15 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "arm",
+      "displayName": "STM32F407 交叉编译",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build",
+      "toolchainFile": "${sourceDir}/toolchain-arm-none-eabi.cmake",
+      "cacheVariables": {
+        "CMAKE_MAKE_PROGRAM": "C:/Users/zjy11/AppData/Local/Microsoft/WinGet/Links/ninja.exe"
+      }
+    }
+  ]
+}

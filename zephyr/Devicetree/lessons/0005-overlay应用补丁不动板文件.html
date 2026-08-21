@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 5 课 · overlay 应用补丁：不动板文件，改硬件</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0005 · Devicetree 教学工作区</p>
+  <h1>overlay 应用补丁：不动板文件，改硬件</h1>
+  <p class="sub">前四课你学会了读板 dts、查引脚。但板文件是「共享资产」——改错了影响所有用它的人。overlay 是 Zephyr 给你的「应用专属补丁」：同一套语法，不碰板文件，构建时最后合入。本课就用你的 zdyz_f407 工程实战。</p>
+  <p class="meta">预计 25 分钟 · 可对照本机应用工程（可新建 overlay 试编译） · 上接 <a href="0004-pinctrl引脚从哪来到哪去.html">第 4 课</a> · 速查 <a href="../reference/05-overlay速查地图.html">参考 05</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：在 <code>E:\zephyr_projects\zdyz_f407</code> 应用里，不碰 <code>boards/</code> 下的板 dts，用一份 overlay 把 USART2 配成你的上位机口（使命清单里的那颗外设），并学会验证合并结果。</div>
+
+<h2>1 · 为什么要有一层「补丁」</h2>
+<p>先看你板 dts 第 12 行：</p>
+<pre><code>model = "black_f407zg_pro board";</code></pre>
+<p>这份 <code>zdyz_f407.dts</code> 是从官方板 <code>black_f407zg_pro</code> 复制来的，model 名都没改。这说明板文件的来历和属性：<strong>它是从别处继承/共享的资产</strong>。</p>
+<blockquote>
+  板 dts ≈ 电路板的「出厂配置」——一块板只有一份，谁用这块板都共享它。<br>
+  overlay ≈ 你的应用项目往这块板上「贴的便签」——只属于你这个应用。
+</blockquote>
+<p>官方文档（<a href="https://docs.zephyrproject.org/latest/build/dts/intro-input-output.html">Input and output files</a>）把 overlay 列为构建输入之一：构建系统把 <strong>SoC dtsi → 板 dts → overlay</strong> 依次合并，生成最终的 <code>zephyr.dts</code>。overlay 在最后，所以它改的东西<strong>优先于</strong>板 dts。</p>
+
+<div class="note"><strong>什么时候用 overlay，什么时候改板 dts？</strong> 经验法则：<em>这块板的所有使用者</em>都应该有的硬件 → 板 dts（如 USART1 调试口、LED）；<em>只有你这个应用</em>需要的接法 → overlay（如「本应用要把 USART2 当上位机」）。</div>
+
+<h2>2 · overlay 的语法：就是板 dts 的语法</h2>
+<p>overlay 文件没有任何新语法——第 2、3 课学的 <code>&amp;label</code> 覆盖、根节点加节点，原样使用。唯一区别是<strong>角色</strong>：它是个补丁，不需要 <code>/dts-v1/</code> 头，不需要 include SoC（板 dts 已经 include 过了）。</p>
+
+<h3>覆盖已有节点：两种写法</h3>
+<pre><code><span class="cmt">/* 写法 A（推荐）：用标签 —— 短、不怕路径改动 */</span>
+&amp;usart2 {
+    current-speed = &lt;9600&gt;;
+};
+
+<span class="cmt">/* 写法 B：用完整路径 —— 没有标签时才用 */</span>
+&amp;{/soc/serial@40004400} {
+    current-speed = &lt;9600&gt;;
+};</code></pre>
+<p>两者效果相同（官方 HOWTO <a href="https://docs.zephyrproject.org/latest/build/dts/howtos.html#set-devicetree-overlays">Set devicetree overlays</a> 的示例）。<strong>只用写要改的属性</strong>——没写的保持板 dts 原值。</p>
+
+<h3>新增节点：根下直接写</h3>
+<pre><code>/ {
+    my_sensor: sensor@0 {
+        compatible = "some,vendor-sensor";
+        reg = &lt;0&gt;;
+    };
+};</code></pre>
+<p>（「新增 SoC 里没有的节点」涉及 binding 匹配，第 6 课讲；本课先把「覆盖已有节点」练熟。）</p>
+
+<h2>3 · overlay 怎么被构建系统找到</h2>
+<p>构建时按官方规则在<strong>应用配置目录</strong>自动查找（<a href="https://docs.zephyrproject.org/latest/build/dts/howtos.html">HOWTOs</a>）：</p>
+
+<table>
+  <thead><tr><th>优先级</th><th>文件名</th><th>什么时候用</th></tr></thead>
+  <tbody>
+    <tr><td>1</td><td><code>boards/&lt;board&gt;.overlay</code></td><td>多板项目：每块板各一份</td></tr>
+    <tr><td>2</td><td><code>socs/&lt;soc&gt;.overlay</code></td><td>同板不同 SoC 变体</td></tr>
+    <tr><td>3</td><td><code>app.overlay</code></td><td>只支持一块板的应用</td></tr>
+    <tr><td>4</td><td>命令行 <code>-DDTC_OVERLAY_FILE</code></td><td>临时指定任意路径的文件</td></tr>
+  </tbody>
+</table>
+
+<p>规则细节：如果 <code>boards/&lt;board&gt;.overlay</code> 存在，构建系统会用<strong>它以及 socs/ 下的文件</strong>，然后<strong>停止查找</strong>（app.overlay 就不再用了）；只有前面都找不到时才看 <code>app.overlay</code>。</p>
+
+<p>你本机工程对应的位置：</p>
+<pre><code>E:\zephyr_projects\zdyz_f407\app\boards\zdyz_f407.overlay</code></pre>
+<p>（<code>app\</code> 是你的应用配置目录，因为 CMakeLists.txt 在 <code>app\</code> 下；<code>boards\</code> 子目录放以板名命名的 overlay。）</p>
+
+<h2>4 · 合并顺序：谁后合入谁说了算</h2>
+<div class="pipeline">
+  <div class="pipe-stage">
+    <div class="st">SoC dtsi</div>
+    <div class="io">芯片骨架 + pinctrl 标签库</div>
+    <div class="tool">第 3、4 课</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">板 dts</div>
+    <div class="io">启用 USART1、LED、chosen</div>
+    <div class="tool">共享资产</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">overlay</div>
+    <div class="io">本应用专属修改</div>
+    <div class="tool">优先级最高</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">zephyr.dts</div>
+    <div class="io">合并后的最终树</div>
+    <div class="tool">以此为准</div>
+  </div>
+</div>
+<p>所以：overlay 里写 <code>status = "okay"</code> 能打开板 dts 里 disabled 的节点；overlay 里改 <code>pinctrl-0</code> 能换脚；overlay 里改 <code>chosen</code> 能换调试口。都是「最后合入」这个位置带来的权力。</p>
+
+<h2>5 · 实战：给 zdyz_f407 配 USART2 上位机口</h2>
+<p>你的使命清单：USART1 = 调试口（板 dts 已配好，PB6/PB7），USART2 = 上位机。现在写 overlay。</p>
+
+<h3>第 ① 步：查引脚（第 4 课技能）</h3>
+<p>在 pinctrl dtsi 里搜 <code>usart2</code>，找到备选：TX = <code>usart2_tx_pa2</code>（AF7），RX = <code>usart2_rx_pa3</code>（AF7）。</p>
+
+<h3>第 ② 步：新建 overlay 文件</h3>
+<p>在 <code>E:\zephyr_projects\zdyz_f407\app\boards\</code> 下新建 <code>zdyz_f407.overlay</code>：</p>
+<pre><code><span class="cmt">/* zdyz_f407.overlay — 本应用把 USART2 用作上位机口 */</span>
+
+&amp;usart2 {
+    pinctrl-0 = &lt;&amp;usart2_tx_pa2 &amp;usart2_rx_pa3&gt;;
+    pinctrl-names = "default";
+    current-speed = &lt;115200&gt;;
+    status = "okay";
+};</code></pre>
+<p>注意：<strong>不要</strong>写 <code>zephyr,console = &amp;usart2</code>——控制台已经绑给 USART1，改了就丢掉调试口。overlay 不是「越多越好」，是按需加法。</p>
+
+<h3>第 ③ 步：构建并验证</h3>
+<pre><code>west build -b zdyz_f407 app        <span class="cmt"># 在工程根目录</span></code></pre>
+<p>打开 <code>build\zephyr\zephyr.dts</code>，搜索 <code>usart2</code>，你会看到合并后的完整节点：</p>
+<pre><code>usart2: serial@40004400 {
+    ...
+    pinctrl-0 = &lt;&amp;usart2_tx_pa2 &amp;usart2_rx_pa3&gt;;
+    pinctrl-names = "default";
+    current-speed = &lt;115200&gt;;
+    status = "okay";
+};</code></pre>
+
+<div class="warn"><strong>最有价值的一次试错</strong>：把 overlay 里 <code>&amp;usart2</code> 故意改成 <code>&amp;usart9</code>（不存在的标签），重新构建。你会看到构建报错，大概长这样：<br>
+<code>undefined label 'usart9'</code>。<br>
+这就是「引用错了标签」的报错长相——以后看到它，第一反应：查拼写/查 SoC dtsi 里有没有这个标签。</div>
+
+<h2>6 · 和 prj.conf 再对照一次</h2>
+<p>一个应用要「让 USART2 工作」，其实有两半：</p>
+<div class="compare">
+  <div class="card">
+    <h4>overlay（DT 层）</h4>
+    <p><code>&amp;usart2 { status = "okay"; pinctrl-0 = ...; }</code> —— 告诉硬件「启用这个外设、接上这对脚」。</p>
+  </div>
+  <div class="card kconfig">
+    <h4>prj.conf（Kconfig 层）</h4>
+    <p><code>CONFIG_SERIAL=y</code> —— 告诉构建「把串口驱动编进固件」。驱动不存在，DT 配得再全也是空的。</p>
+  </div>
+</div>
+<p>你的板 <code>_defconfig</code> 已带 <code>CONFIG_SERIAL</code>，所以 USART2 的驱动代码在；overlay 只负责把节点打开。两个文件分工，缺一不可——这是第 1 课「DT vs Kconfig」在应用层的最终形态。</p>
+
+<h2>7 · 轻量动手</h2>
+<ol>
+  <li>照第 5 节新建 <code>app\boards\zdyz_f407.overlay</code>，写上 USART2 块（用 PA2/PA3）。</li>
+  <li>构建，确认通过；打开 <code>build\zephyr\zephyr.dts</code> 搜 <code>usart2</code>，核对 <code>status = "okay"</code> 与 pinctrl。</li>
+  <li>试错练习：把 <code>&amp;usart2</code> 改成 <code>&amp;usart9</code>，记录报错内容，再改回来。</li>
+  <li>（可选挑战）在 overlay 里把 LED 换到别的脚：先查 pinctrl dtsi 里没有 LED 的标签——LED 是 GPIO 功能，用 <code>&amp;gpiof</code> 直接写 <code>gpios</code>，不需要 pinctrl 标签。试试把 <code>led1</code> 改到 <code>gpioe 1</code> 并在 <code>aliases</code> 里改指向（提示：要同时改 <code>leds</code> 节点里 <code>led_2</code> 的 gpios 和 <code>aliases</code> 的 led1）。</li>
+</ol>
+
+<h2>8 · 本课主读物（Primary source）</h2>
+<p>请读官方 HOWTO 的 overlay 小节 + 输入输出总览：</p>
+<ul>
+  <li><a href="https://docs.zephyrproject.org/latest/build/dts/howtos.html#set-devicetree-overlays"><strong>Devicetree HOWTOs · Set devicetree overlays</strong></a> —— 自动查找规则 + 覆盖写法的权威出处。</li>
+  <li><a href="https://docs.zephyrproject.org/latest/build/dts/intro-input-output.html"><strong>Input and output files</strong></a> —— 再走一遍构建流水线，把 overlay 放进整条链里看。</li>
+</ul>
+
+<h2>9 · 小测验（提取练习）</h2>
+<div class="quiz">
+  <div class="question" data-correct="1">
+    <p class="qnum">QUESTION 1 / 4</p>
+    <p class="qtext">overlay 和板 dts 在构建时的合并顺序是？</p>
+    <div class="choices">
+      <button class="choice">板 dts 最后合入，优先于 overlay</button>
+      <button class="choice">overlay 最后合入，优先于板 dts</button>
+      <button class="choice">两者独立，永不合并</button>
+      <button class="choice">谁先 include 谁优先</button>
+    </div>
+    <p class="feedback">对：SoC dtsi → 板 dts → overlay 依次合入，overlay 在后所以它的修改优先。</p>
+  </div>
+
+  <div class="question" data-correct="2">
+    <p class="qnum">QUESTION 2 / 4</p>
+    <p class="qtext">应用目录下放哪个文件名的 overlay，会被自动使用？</p>
+    <div class="choices">
+      <button class="choice">main.overlay 或 src.overlay</button>
+      <button class="choice">dts.overlay 或 devicetree.overlay</button>
+      <button class="choice">boards/&lt;board&gt;.overlay 或 app.overlay</button>
+      <button class="choice">overlay.dts 或 overlay.dtsi</button>
+    </div>
+    <p class="feedback">对：构建系统按规则查找 boards/&lt;board&gt;.overlay、socs/…、app.overlay 等固定名字。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">QUESTION 3 / 4</p>
+    <p class="qtext">在 overlay 里启用板 dts 中已有的 usart2 节点，正确写法是？</p>
+    <div class="choices">
+      <button class="choice">&amp;usart2 { status = "okay"; };</button>
+      <button class="choice">把整个 usart2 节点重新复制一遍</button>
+      <button class="choice">在 prj.conf 里写 usart2 = okay</button>
+      <button class="choice">修改 SoC dtsi 里的 usart2 定义</button>
+    </div>
+    <p class="feedback">对：overlay 是补丁，用标签只写要改的属性；不需要也不会重新定义整个节点。</p>
+  </div>
+
+  <div class="question" data-correct="3">
+    <p class="qnum">QUESTION 4 / 4</p>
+    <p class="qtext">overlay 引用了不存在的标签（如 &amp;usart9），会怎样？</p>
+    <div class="choices">
+      <button class="choice">构建照常通过，运行时悄悄失效</button>
+      <button class="choice">zephyr.dts 自动创建该节点</button>
+      <button class="choice">构建通过，但烧录时报错</button>
+      <button class="choice">构建报错 undefined label</button>
+    </div>
+    <p class="feedback">对：标签引用在合并阶段就被校验，写错标签构建直接失败，这是好事——错误越早暴露越好。</p>
+  </div>
+
+  <button class="reset" type="button">重做本课测验</button>
+</div>
+
+<h2>10 · 下一课预告</h2>
+<p>本课覆盖的都是「SoC 里已有节点」。第 6 课解决最后一个缺口：<strong>bindings</strong>——当你外接一颗 SoC 里没有的芯片（比如传感器、Flash），需要新建节点，而 <code>compatible</code> 要匹配一份 YAML binding，驱动才能接手。这是「新增外设」拼图的最后一块。有疑问随时问我。</p>
+
+<footer>
+  <p>Devicetree 教学工作区 · <a href="0004-pinctrl引脚从哪来到哪去.html">第 4 课</a> · <a href="../reference/05-overlay速查地图.html">参考 05</a> · <a href="../RESOURCES.md">RESOURCES</a></p>
+</footer>
+
+</body>
+</html>

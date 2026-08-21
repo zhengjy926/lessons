@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>参考 04 · pinctrl 查引脚速查地图</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Reference · 参考文档</p>
+  <h1>pinctrl 查引脚速查地图</h1>
+  <p class="sub">标签从哪来、怎么搜、怎么换 —— 一张图 + 两页表就能搞定的引脚操作。</p>
+  <p class="meta">配套课程：<a href="../lessons/0004-pinctrl引脚从哪来到哪去.html">第 4 课</a> · 来源：<a href="https://docs.zephyrproject.org/latest/build/dts/intro-input-output.html">Input/output</a>、<a href="https://zephyrproject.org/how-to-use-zephyr-pin-control-pinctrl-for-pin-multiplexing-and-configuration/">Mike Szczys on pinctrl</a></p>
+</header>
+
+<h2>一句话本质</h2>
+<blockquote>
+  pinctrl dtsi 是<strong>所有引脚组合的菜单</strong>；板 dts 里的 <code>pinctrl-0</code> 是在这个菜单上<strong>点菜</strong>。换引脚 = 改点菜那行，不动菜单。
+</blockquote>
+
+<h2>文件链路图</h2>
+<div class="pipeline">
+  <div class="pipe-stage">
+    <div class="st">SoC dtsi</div>
+    <div class="io">stm32f4.dtsi</div>
+    <div class="tool">pinctrl 基座 + GPIO 端口</div>
+  </div>
+  <div class="pipe-arrow">+</div>
+  <div class="pipe-stage">
+    <div class="st">pinctrl dtsi</div>
+    <div class="io">stm32f407z(e-g)tx-pinctrl.dtsi</div>
+    <div class="tool">所有引脚组合（菜单）</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">板 dts</div>
+    <div class="io">pinctrl-0 = &lt;&amp;usart1_tx_pa9...&gt;</div>
+    <div class="tool">您点的引脚（引用）</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">zephyr.dts</div>
+    <div class="io">合并后的完整树</div>
+    <div class="tool">最终效果：以此为准</div>
+  </div>
+</div>
+
+<h2>查引脚三步法</h2>
+<table>
+  <thead><tr><th>步骤</th><th>做什么</th><th>工具</th></tr></thead>
+  <tbody>
+    <tr>
+      <td>①</td>
+      <td>确认外设在 SoC dtsi 里的标签名（如 <code>usart1</code>、<code>i2c1</code>、<code>spi1</code>）</td>
+      <td>搜 SoC dtsi 或看第 3 课参考</td>
+    </tr>
+    <tr>
+      <td>②</td>
+      <td>在 pinctrl dtsi 里搜外设名（如 <code>usart1_</code>），列出备选引脚</td>
+      <td>编辑器搜索功能</td>
+    </tr>
+    <tr>
+      <td>③</td>
+      <td>核对原理图：备选引脚是否空闲、无冲突</td>
+      <td>硬件原理图（PDF / 图纸）</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>STM32_PINMUX 三参数速记</h2>
+<pre><code>STM32_PINMUX('<span class="hl">端口</span>', <span class="hl">引脚号</span>, <span class="hl">功能</span>)</code></pre>
+<table>
+  <thead><tr><th>参数</th><th>示例</th><th>含义</th></tr></thead>
+  <tbody>
+    <tr><td>端口 Port</td><td><code>'A'</code> ~ <code>'I'</code></td><td>对应芯片管脚标注 PA/PB/PC/…</td></tr>
+    <tr><td>引脚 Pin</td><td><code>0</code> ~ <code>15</code></td><td>该端口内的引脚编号</td></tr>
+    <tr><td>功能 AF</td><td><code>AF0</code> ~ <code>AF15</code> 或 <code>ANALOG</code> / <code>GPIO</code></td><td>复用功能编号，见下页速查表</td></tr>
+  </tbody>
+</table>
+
+<h2>STM32F4 常用 AF 编号速查</h2>
+<p>同一外设在不同 STM32 系列上 AF 编号可能不同，以下为 F407 实测值。若不确定，以 pinctrl dtsi 实际内容为准。</p>
+<table>
+  <thead><tr><th>外设</th><th>AF 编号</th><th>备注</th></tr></thead>
+  <tbody>
+    <tr><td>USART1 / USART2 / USART3</td><td><code>AF7</code></td><td>UART4/5/7/8 也用 AF8</td></tr>
+    <tr><td>I2C1 / I2C2 / I2C3</td><td><code>AF4</code></td><td></td></tr>
+    <tr><td>SPI1 / SPI2</td><td><code>AF5</code></td><td>SPI3 也用 AF6</td></tr>
+    <tr><td>CAN1 / CAN2</td><td><code>AF9</code></td><td></td></tr>
+    <tr><td>TIM1 / TIM2</td><td><code>AF1</code></td><td>高级/通用定时器</td></tr>
+    <tr><td>TIM3 / TIM4 / TIM5</td><td><code>AF2</code></td><td>通用定时器</td></tr>
+    <tr><td>TIM8 ~ TIM11</td><td><code>AF3</code></td><td></td></tr>
+    <tr><td>ADC</td><td><code>ANALOG</code></td><td>模拟功能，非复用</td></tr>
+    <tr><td>普通 GPIO</td><td><code>GPIO</code></td><td>不使用 pinctrl，用 gpios 属性</td></tr>
+  </tbody>
+</table>
+
+<h2>F407 常用外设备选引脚速查（摘录自 pinctrl dtsi）</h2>
+
+<h3>USART 系列</h3>
+<table>
+  <thead><tr><th>外设</th><th>TX 备选</th><th>RX 备选</th><th>AF</th></tr></thead>
+  <tbody>
+    <tr><td>USART1</td><td>PA9 / PB6</td><td>PA10 / PB7</td><td>AF7</td></tr>
+    <tr><td>USART2</td><td>PA2 / PD5</td><td>PA3 / PD6</td><td>AF7</td></tr>
+    <tr><td>USART3</td><td>PB10 / PC10 / PD8</td><td>PB11 / PC11 / PD9</td><td>AF7</td></tr>
+  </tbody>
+</table>
+
+<h3>I2C 系列</h3>
+<table>
+  <thead><tr><th>外设</th><th>SCL 备选</th><th>SDA 备选</th><th>AF</th></tr></thead>
+  <tbody>
+    <tr><td>I2C1</td><td>PB6 / PB8</td><td>PB7 / PB9</td><td>AF4</td></tr>
+    <tr><td>I2C2</td><td>PB10 / PF1</td><td>PB11 / PF0</td><td>AF4</td></tr>
+    <tr><td>I2C3</td><td>PA8 / PH7</td><td>PB4 / PC9 / PH8</td><td>AF4</td></tr>
+  </tbody>
+</table>
+
+<h3>SPI 系列</h3>
+<table>
+  <thead><tr><th>外设</th><th>SCK 备选</th><th>MISO 备选</th><th>MOSI 备选</th><th>AF</th></tr></thead>
+  <tbody>
+    <tr><td>SPI1</td><td>PA5 / PB3</td><td>PA6 / PB4</td><td>PA7 / PB5</td><td>AF5</td></tr>
+    <tr><td>SPI2</td><td>PB10 / PB13 / PD3</td><td>PB14 / PC2</td><td>PB15 / PC3</td><td>AF5</td></tr>
+  </tbody>
+</table>
+
+<div class="warn"><strong>引脚冲突注意</strong>：I2C1 的 SCL/SDA（PB6/PB7）与 USART1 的 TX/RX（PB6/PB7）是同一对脚。一块板只能二选一——除非你用的是 PA9/PA10 这组 TX/RX。这是查引脚时的重点核对项。</div>
+
+<h2>启用外设惯用三件套</h2>
+<pre><code>&amp;usart1 {
+    pinctrl-0 = &lt;&amp;usart1_tx_pa9 &amp;usart1_rx_pa10&gt;;
+    pinctrl-names = "default";
+    status = "okay";
+};</code></pre>
+<ol>
+  <li><code>pinctrl-0</code>：引用 pinctrl dtsi 中的节点标签（可多个）</li>
+  <li><code>pinctrl-names = "default"</code>：告诉驱动这是默认状态</li>
+  <li><code>status = "okay"</code>：启用外设（第 2 课）</li>
+</ol>
+
+<h2>调试检查清单</h2>
+<table>
+  <thead><tr><th>问题</th><th>查什么</th></tr></thead>
+  <tbody>
+    <tr><td>引脚没输出</td><td>搜 <code>zephyr.dts</code>，核对 <code>pinctrl-0</code> 引用是否正确</td></tr>
+    <tr><td>标签找不到</td><td>检查板 dts 是否 <code>#include</code> 了正确的 pinctrl .dtsi（文件名是连字符）</td></tr>
+    <tr><td>pinctrl 引用了但无效果</td><td>检查 Kconfig：<code>CONFIG_SERIAL</code>、<code>CONFIG_I2C</code>、<code>CONFIG_SPI</code> 是否已开</td></tr>
+    <tr><td>引脚冲突</td><td>在 pinctrl dtsi + 原理图上交叉核对两个外设是否抢同一只脚</td></tr>
+    <tr><td>换了引脚但不知 AF 编号</td><td>在 pinctrl dtsi 搜该外设 + 该引脚，看 <code>STM32_PINMUX</code> 的第三个参数</td></tr>
+  </tbody>
+</table>
+
+<footer>
+  <p>Devicetree 教学工作区 · <a href="../lessons/0004-pinctrl引脚从哪来到哪去.html">第 4 课</a> · <a href="03-板级dts读法地图.html">参考 03</a></p>
+</footer>
+
+</body>
+</html>

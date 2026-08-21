@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>参考 01 · CMake 构建系统概念地图</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Reference · 参考文档</p>
+  <h1>CMake 构建系统概念地图</h1>
+  <p class="sub">CMake 世界的"一张图"：两阶段模型、目录结构、关键命令与数据流。随时回来查。</p>
+  <p class="meta">配套课程：<a href="../lessons/0001-构建系统的世界观.html">第 1 课 · 构建系统的世界观</a> · 术语对照：<a href="02-CMake术语表.html">术语表</a></p>
+</header>
+
+<h2>一句话本质</h2>
+<blockquote>
+  CMake 不是编译器，也不是构建工具（Make/Ninja 才是）。CMake 是一个<strong>构建系统生成器（build system generator）</strong>：它读取人类写的 <code>CMakeLists.txt</code>，<strong>生成</strong>给某个具体构建工具用的脚本，然后真正的编译链接由那个工具执行。
+</blockquote>
+
+<h2>两阶段模型（本课程的地基）</h2>
+
+<div class="pipeline">
+  <div class="pipe-stage">
+    <div class="st">① Configure 配置</div>
+    <div class="io">CMakeLists.txt → 生成构建脚本</div>
+    <div class="tool">cmake -S src -B build</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">② Build 构建</div>
+    <div class="io">构建脚本 → .o → .exe/.elf</div>
+    <div class="tool">cmake --build build</div>
+  </div>
+</div>
+
+<ul>
+  <li><strong>配置阶段</strong>：CMake 读取 <code>CMakeLists.txt</code>、探测环境（编译器在哪、有没有某头文件）、把用户选项写入缓存（<code>CMakeCache.txt</code>），最后<strong>生成</strong>一份给具体生成器（Ninja / Makefiles / Visual Studio…）的脚本。</li>
+  <li><strong>构建阶段</strong>：生成的脚本被 Ninja/Make 执行，真正调用编译器（你已熟悉的 gcc/clang）做编译和链接。这里发生的一切你已经懂——编译原理那套。</li>
+</ul>
+
+<div class="warn"><strong>新手最大误区</strong>：以为 <code>cmake</code> 会"编译你的代码"。不会——<code>cmake</code> 只做第①阶段，第②阶段是 Ninja/Make 干的。两个命令都叫 <code>cmake</code>，只是子命令不同（<code>-S/-B</code> 配置，<code>--build</code> 构建）。</div>
+
+<h2>工程目录结构（约定）</h2>
+<pre><code>proj/
+├── CMakeLists.txt          <span class="cmt"># 根构建脚本（必须有）</span>
+├── src/                    <span class="cmt"># 源码</span>
+│   ├── CMakeLists.txt      <span class="cmt"># 子目录自己的脚本</span>
+│   └── main.c
+├── lib/                    <span class="cmt"># 库</span>
+│   └── CMakeLists.txt
+├── build/                  <span class="cmt"># 构建目录（cmake 生成的产物全在这里，别手改）</span>
+│   ├── CMakeCache.txt      <span class="cmt"># 缓存：配置期的选项/探测结果</span>
+│   ├── build.ninja         <span class="cmt">#（Ninja 生成器）构建脚本：每个文件的构建语句</span>
+│   ├── CMakeFiles/
+│   │   └── rules.ninja     <span class="cmt"># ← 编译/链接命令的"模板"（rule）在这里</span>
+│   └── ...
+└── CMakePresets.json       <span class="cmt">#（可选）预设：常用配置一键切换</span></code></pre>
+
+<h2>关键命令速查</h2>
+<table>
+  <thead>
+    <tr><th>命令</th><th>作用</th><th>备注</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>cmake -S . -B build</code></td><td>配置：读 CMakeLists.txt，生成构建脚本</td><td><code>-S</code> 源码目录，<code>-B</code> 构建目录（新式写法，推荐）</td></tr>
+    <tr><td><code>cmake --build build</code></td><td>构建：执行生成好的脚本，编译链接</td><td>等价于在 build 里跑 <code>ninja</code>/<code>make</code></td></tr>
+    <tr><td><code>cmake -LAH build</code></td><td>列出缓存变量</td><td>排查"选项没生效"的好工具</td></tr>
+    <tr><td><code>cmake --build build --target clean</code></td><td>清理构建产物</td><td></td></tr>
+    <tr><td><code>ctest</code></td><td>跑测试（由 <code>add_test</code> 注册）</td><td>后续课程</td></tr>
+    <tr><td><code>cpack</code></td><td>打包发布</td><td>暂不在本课程范围</td></tr>
+  </tbody>
+</table>
+
+<h2>关键数据流（人 → CMake → 构建工具 → 编译器）</h2>
+<div class="pipeline">
+  <div class="pipe-stage"><div class="st">你写的</div><div class="io">CMakeLists.txt</div><div class="tool">声明式描述"要什么"</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">CMake 配置</div><div class="io">生成脚本</div><div class="tool">读文件+探测+缓存</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">Ninja / Make</div><div class="io">执行构建</div><div class="tool">增量、并行、依赖</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">gcc / clang</div><div class="io">.o → .exe/.elf</div><div class="tool">编译 + 链接</div></div>
+</div>
+
+<p>权威出处：<a href="https://cmake.org/cmake/help/latest/">CMake 官方文档</a> 中 <a href="https://cmake.org/cmake/help/latest/guide/user-interaction/index.html">User Interaction Guide</a> 对 configure/build 两阶段的定义，以及官方 <a href="https://cmake.org/cmake/help/latest/guide/tutorial/index.html">Tutorial Step 0</a> 对生成器与两阶段流程的说明。</p>
+
+<footer>
+  <p>CMake 教学工作区 · <a href="02-CMake术语表.html">术语表</a> · <a href="../lessons/0001-构建系统的世界观.html">第 1 课</a></p>
+</footer>
+
+</body>
+</html>

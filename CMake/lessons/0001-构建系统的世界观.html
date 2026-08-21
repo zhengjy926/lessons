@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 1 课 · 构建系统的世界观：CMake 到底是什么</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0001 · CMake 教学工作区</p>
+  <h1>构建系统的世界观：CMake 到底是什么</h1>
+  <p class="sub">先建立正确的心理模型——CMake 不是编译器。看清"两阶段模型"后，CMakeLists.txt 就不再是魔法。</p>
+  <p class="meta">预计 20 分钟 · 需要终端 · 已同步 <a href="../reference/01-构建系统概念地图.html">概念地图</a> 与 <a href="../reference/02-CMake术语表.html">术语表</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：学完你能用自己的话解释"CMake 是构建系统生成器"是什么意思，并亲手用 CMake 构建出第一个可执行文件——不是靠背命令，而是因为你懂了它为什么这么工作。</div>
+
+<h2>1 · 从你已经会的开始：手动构建的痛点</h2>
+<p>在"编译过程的底层原理"里，你已经会这样手动编译一个程序：</p>
+<pre><code>gcc -c main.c -o main.o        <span class="cmt"># 编译 main.c → 目标文件</span>
+gcc -c helper.c -o helper.o    <span class="cmt"># 编译 helper.c → 目标文件</span>
+gcc main.o helper.o -o app     <span class="cmt"># 链接 → 可执行文件</span></code></pre>
+
+<p>这没问题——<strong>一个</strong>文件、<strong>一次</strong>构建时。但现实工程很快会压垮它：</p>
+<ul>
+  <li>文件一多（几十上百个 <code>.c</code>），命令写到手软，还容易漏。</li>
+  <li>改了一个文件，只想重编那一个，却要记得全量命令（<strong>增量构建</strong>靠人脑记不住）。</li>
+  <li>要跨平台：Windows 用 MSVC、桌面用 GCC、嵌入式交叉编译用 armclang/clang —— 每个平台命令还不一样。</li>
+  <li>要配头文件搜索路径、宏定义、库依赖……参数越滚越长。</li>
+</ul>
+
+<div class="note"><strong>关键认知</strong>：编译本身你已经完全懂了（就是 gcc/clang 那套）。构建系统解决的问题不是"怎么编译"，而是<strong>"编译这件事的书目管理"</strong>：谁依赖谁、哪些要重编、不同平台怎么调用编译器。你缺的不是编译器知识，是管理它的系统。</div>
+
+<h2>2 · 核心原理：CMake 是"构建系统生成器"，不是编译器</h2>
+<p>这是全课程最重要的一句话：</p>
+
+<blockquote>
+  <strong>CMake 不编译代码。</strong>它读取你写的 <code>CMakeLists.txt</code>，<strong>生成</strong>一份给具体构建工具（Ninja / Make / Visual Studio…）的脚本；真正的编译和链接，由那个工具调用 gcc/clang 完成。
+</blockquote>
+
+<p>CMake 的官方定位就是 <strong>build system generator</strong>（构建系统生成器）。它像一位"建筑项目经理"：不亲自砌砖（不编译），而是把图纸（CMakeLists.txt）翻译成给施工队（Ninja/Make）的施工指令。</p>
+
+<h3>两阶段模型</h3>
+<div class="pipeline">
+  <div class="pipe-stage">
+    <div class="st">① Configure 配置</div>
+    <div class="io">CMakeLists.txt → 生成构建脚本</div>
+    <div class="tool">cmake -S src -B build</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">② Build 构建</div>
+    <div class="io">构建脚本 → .o → .exe</div>
+    <div class="tool">cmake --build build</div>
+  </div>
+</div>
+
+<ul>
+  <li><strong>① 配置（configure）</strong>：CMake 读你的 <code>CMakeLists.txt</code>，探测环境（编译器在哪、版本多少），把结果和你的选项存进缓存（<code>CMakeCache.txt</code>），最后<strong>生成</strong>一份构建脚本（用 Ninja 就是 <code>build.ninja</code>）。</li>
+  <li><strong>② 构建（build）</strong>：Ninja/Make 执行那份脚本——它们才是真正调用 gcc/clang 干活的。这一步做的事，就是你已经懂了的编译+链接。</li>
+</ul>
+
+<div class="warn"><strong>新手最大误区</strong>：以为 <code>cmake</code> 命令会"编译你的代码"。不会。两个阶段都用 <code>cmake</code> 命令，但一个是 <code>-S/-B</code>（配置），一个是 <code>--build</code>（构建）。你马上会在动手环节亲眼看到这一点。</div>
+
+<p>为什么值得绕这一层？因为 CMakeLists.txt 是<strong>声明式</strong>的：你描述"要构建一个叫 app 的可执行文件，源码是这些，链接那个库"，CMake 负责把它翻译成不同平台各自的细节。换编译器、换生成器、交叉编译——你改 CMakeLists.txt 一行，而不是重写全部命令。这就是"一次描述，处处构建"。</p>
+
+<p>权威依据：<a href="https://cmake.org/cmake/help/latest/guide/user-interaction/index.html">CMake User Interaction Guide</a> 把工作流定义为 configure + build 两步；官方 <a href="https://cmake.org/cmake/help/latest/guide/tutorial/index.html">Tutorial</a> 开篇即说明 CMake 是 cross-platform build system generator。</p>
+
+<h2>3 · 动手：你的第一个 CMake 工程</h2>
+<p>示例已放在 <code>labs/0001/</code>。先看一眼 CMakeLists.txt——它只有 5 行：</p>
+<pre><code>cmake_minimum_required(VERSION 3.16)   <span class="cmt"># 1. 声明最低版本（同时开启该版本的策略行为）</span>
+project(hello C)                        <span class="cmt"># 2. 工程名 hello，语言 C</span>
+
+add_executable(hello main.c)            <span class="cmt"># 3. 创建一个"可执行文件"目标：名字 hello，源码 main.c</span></code></pre>
+
+<p><code>main.c</code> 就是一个普通的 C 程序（打印一行）。现在，从 <code>labs/0001</code> 目录执行两阶段：</p>
+<pre><code><span class="cmt"># PowerShell，先进入 labs/0001</span>
+cd f:\note\CMake\labs\0001
+
+<span class="cmt"># ① 配置：读 CMakeLists.txt，用 Ninja 生成构建脚本到 build/</span>
+cmake -S . -B build -G Ninja
+
+<span class="cmt"># ② 构建：Ninja 执行脚本，真正调用 gcc 编译链接</span>
+cmake --build build
+
+<span class="cmt"># 运行它</span>
+.\build\hello.exe</code></pre>
+
+<p>你应该看到：配置阶段打印探测信息（"Detecting C compiler…"），构建阶段出现编译器编译 <code>main.c</code> 的日志，然后 <code>hello.exe</code> 输出问候语。注意：配置日志里有一行会告诉你 CMake 用了哪个编译器——<strong>在你机器上，它会选择 clang</strong>（见下面的说明）。</p>
+
+<h3>拆解：刚才到底发生了什么</h3>
+<p>配置完成后，看看 <code>build/</code> 目录里有什么——它们全是 CMake <strong>生成</strong>的：</p>
+<pre><code>build/
+├── CMakeCache.txt    <span class="cmt"># 缓存：编译器路径、选项都在这里</span>
+├── build.ninja       <span class="cmt"># ← 这就是"施工图"，Ninja 照着它干活</span>
+└── ...</code></pre>
+
+<div class="note"><strong>验证你的理解（先看这里，避免踩坑）</strong>：直接搜 <code>build/build.ninja</code> 找"完整编译命令"，你<strong>可能找不到</strong>——因为 Ninja 把命令拆成了两半：<strong>命令模板（rule）</strong>在 <code>build/CMakeFiles/rules.ninja</code> 里（被 build.ninja 顶部 <code>include</code> 进来），而<strong>每个文件的具体信息</strong>（源码路径、编译选项 <code>FLAGS</code> 等）在 build.ninja 的构建语句里。Ninja 用"模板 + 变量"的方式避免重复写同样的命令——这正是它能高效做增量构建的原因。</div>
+
+<p>想看到<strong>完整展开的真实命令</strong>，用下面任一种方式：</p>
+<pre><code><span class="cmt"># 方式一：让 Ninja 把最终命令打印出来（推荐）</span>
+ninja -t commands          <span class="cmt"># 在 build 目录里执行</span>
+
+<span class="cmt"># 方式二：构建时显示详细命令（-v = verbose）</span>
+cmake --build build --verbose</code></pre>
+<p>你会看到类似 <code>clang.exe ... -o CMakeFiles/hello.dir/main.c.obj -c F:/note/CMake/labs/0001/main.c</code> 的行——那就是你手动敲过的编译命令，只是现在由 CMake 生成、Ninja 执行。你从手动编译时代带来的知识，在这里无缝接上了。</p>
+
+<div class="warn"><strong>为什么是 clang，不是 gcc？—— CMake 的"编译器检测"</strong>：当你没显式指定编译器时，CMake 会按 PATH 顺序在系统里找一个 C 编译器。你的机器 PATH 里 <code>clang.exe</code>（D:\DevTools\LLVM）排在 <code>gcc.exe</code>（MinGW）前面，所以它选了 clang 22.1.0。这是 CMake 的重要行为：<strong>编译器的选择是配置期决定的，你可以显式指定</strong>——比如 <code>cmake -S . -B build -DCMAKE_C_COMPILER=gcc</code> 就会强制用 gcc。这个"如何指定/切换编译器"的能力，正是以后做<strong>嵌入式交叉编译</strong>（换 arm-none-eabi 工具链）的地基，到第 6 课我们会深入。现在你只需记住：CMake 不会凭空知道该用谁，它要么探测、要么由你指定。</div>
+
+<div class="tip"><strong>一个习惯，从现在养成</strong>：构建产物永远放 <code>build/</code>，而且 <code>build/</code> 可以随时整个删掉重来（它完全是 CMake 生成的）。改坏了、缓存乱了，删掉重建是最干净的恢复手段。源码目录（<code>-S .</code>）绝不混入生成物。</div>
+
+<h2>4 · 精读推荐（本课的原始资料）</h2>
+<ul>
+  <li><strong>必读</strong>：官方 <a href="https://cmake.org/cmake/help/latest/guide/tutorial/Before%20You%20Begin.html">CMake Tutorial · Step 0</a> —— 讲清 CMake 是什么、两阶段流程与生成器概念，本课内容就是它的中文压缩版。接着读 <a href="https://cmake.org/cmake/help/latest/guide/tutorial/Getting%20Started%20with%20CMake.html">Step 1</a>，你会看到本课的 3 行脚本如何扩展。</li>
+  <li><strong>随时查</strong>：<a href="https://cmake.org/cmake/help/latest/index.html">CMake 官方文档</a>（本机是 4.4.1，看 latest 即可）。</li>
+</ul>
+
+<h2>5 · 小测验（凭记忆回答，再点选项看反馈）</h2>
+<div class="quiz">
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q1</p>
+    <p class="qtext">CMake 在构建流程中扮演的角色是？</p>
+    <div class="choices">
+      <button class="choice">A. 编译器，负责把 C 翻译成机器码</button>
+      <button class="choice">B. 构建系统生成器，生成给 Ninja/Make 的脚本</button>
+      <button class="choice">C. 链接器，负责合并目标文件</button>
+      <button class="choice">D. 打包工具，负责生成安装包</button>
+    </div>
+    <p class="feedback">B。CMake 不编译、不链接，它把 CMakeLists.txt 翻译成构建工具（Ninja/Make）的脚本，真正的编译链接由那些工具调用 gcc/clang 完成。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q2</p>
+    <p class="qtext"><code>cmake -S . -B build</code> 这个命令做的是哪个阶段？</p>
+    <div class="choices">
+      <button class="choice">A. 配置：读 CMakeLists.txt，生成构建脚本</button>
+      <button class="choice">B. 构建：直接调用编译器产出可执行文件</button>
+      <button class="choice">C. 运行：执行刚编译好的程序</button>
+      <button class="choice">D. 清理：删除所有生成产物</button>
+    </div>
+    <p class="feedback">A。<code>-S/-B</code> 是配置阶段，生成构建脚本；真正编译链接要用 <code>cmake --build build</code>。</p>
+  </div>
+
+  <div class="question" data-correct="3">
+    <p class="qnum">Q3</p>
+    <p class="qtext">关于 <code>build/</code> 目录，正确的认识是？</p>
+    <div class="choices">
+      <button class="choice">A. 需要手工维护，里面的文件不能动</button>
+      <button class="choice">B. 和源码目录一样，要纳入版本管理</button>
+      <button class="choice">C. 保存源码，改代码要在这里改</button>
+      <button class="choice">D. CMake 生成的，可以随时删掉重建</button>
+    </div>
+    <p class="feedback">D。build/ 完全由 CMake 生成，缓存乱、改坏了删掉重建最干净；它不进版本管理。</p>
+  </div>
+
+</div>
+
+<div class="q-callout note"><strong>有问题就问</strong>：本课的任何概念没想通，随时把问题抛给我——我是你的老师，可以陪你把这个模型彻底抠清楚。下一课（变量与作用域）会开始拆解 CMakeLists.txt 里更深的机制。</div>
+
+<footer>
+  <p>CMake 教学工作区 · <a href="../reference/01-构建系统概念地图.html">概念地图</a> · <a href="../reference/02-CMake术语表.html">术语表</a> · 动手实验在 <code>labs/0001/</code></p>
+</footer>
+
+</body>
+</html>

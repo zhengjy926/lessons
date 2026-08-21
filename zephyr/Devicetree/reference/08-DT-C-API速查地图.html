@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>参考 08 · DT C API 速查地图</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Reference · 参考文档</p>
+  <h1>DT C API 速查地图</h1>
+  <p class="sub">宏家族、命名规则、常见用法与报错——C 侧读设备树一页查完。</p>
+  <p class="meta">配套课程：<a href="../lessons/0008-驱动侧-C代码怎么看见设备树.html">第 8 课</a> · 来源：<a href="https://docs.zephyrproject.org/latest/build/dts/api/api.html">Devicetree API</a></p>
+</header>
+
+<h2>一句话本质</h2>
+<blockquote>
+  <code>DT_*</code> 是<strong>编译期宏</strong>：构建工具把 DTS + binding 翻译进 <code>devicetree_generated.h</code>，C 代码用宏在编译期取值——零运行时开销。
+</blockquote>
+
+<h2>命名规则（DTS → C）</h2>
+<table>
+  <thead><tr><th>DTS 写法</th><th>C 宏参数</th></tr></thead>
+  <tbody>
+    <tr><td>属性 <code>current-speed</code></td><td><code>current_speed</code>（- → _）</td></tr>
+    <tr><td>chosen <code>zephyr,console</code></td><td><code>zephyr_console</code>（, → _）</td></tr>
+    <tr><td>compatible <code>"st,stm32-usart"</code></td><td><code>st_stm32_usart</code></td></tr>
+    <tr><td>节点标签 / alias</td><td>原样（<code>usart1</code>、<code>led0</code>）</td></tr>
+  </tbody>
+</table>
+
+<h2>节点定位四件套</h2>
+<table>
+  <thead><tr><th>宏</th><th>DTS 对应</th><th>示例</th></tr></thead>
+  <tbody>
+    <tr><td><code>DT_ALIAS(x)</code></td><td><code>/aliases</code></td><td><code>DT_ALIAS(led0)</code></td></tr>
+    <tr><td><code>DT_NODELABEL(x)</code></td><td>节点标签</td><td><code>DT_NODELABEL(usart1)</code></td></tr>
+    <tr><td><code>DT_CHOSEN(x)</code></td><td><code>/chosen</code></td><td><code>DT_CHOSEN(zephyr_console)</code></td></tr>
+    <tr><td><code>DT_PATH(...)</code></td><td>节点路径</td><td><code>DT_PATH(soc)</code></td></tr>
+    <tr><td><code>DT_COMPAT_GET_ANY(c)</code></td><td>按 compatible 找 enabled 节点</td><td>板上任意串口</td></tr>
+  </tbody>
+</table>
+
+<h2>属性读取</h2>
+<pre><code>DT_PROP(node, current_speed)      /* int：编译期常量 */
+DT_PROP_LEN(node, prop)           /* 数组长度 */
+DT_ENUM_IDX(node, prop)           /* enum 索引（binding 定义） */
+DT_NODE_EXISTS(node)              /* 节点是否存在 */
+DT_NODE_HAS_PROP(node, prop)      /* 是否有该属性 */</code></pre>
+
+<h2>GPIO 专用</h2>
+<pre><code>/* gpios = <&gpiof 9 GPIO_ACTIVE_LOW>;  三元素 → 三字段 */
+struct gpio_dt_spec {
+    const struct device *port;   /* gpiof */
+    gpio_pin_t pin;              /* 9 */
+    gpio_dt_flags_t dt_flags;    /* GPIO_ACTIVE_LOW */
+};
+
+static const struct gpio_dt_spec led = GPIO_DT_SPEC_GET(LED0_NODE, gpios);
+gpio_is_ready_dt(&led);              /* 设备 ready 检查 */
+gpio_pin_configure_dt(&led, ...);    /* 配置 */
+gpio_pin_set_dt(&led, 1);            /* 输出 */</code></pre>
+
+<h2>驱动侧实例 API</h2>
+<pre><code>#define DT_DRV_COMPAT st_stm32_usart   /* 声明支持的 compatible */
+
+DT_DRV_INST(0)                        /* 第 0 个 enabled 节点 */
+DT_INST_PROP(0, current_speed)        /* 等价 DT_PROP(DT_DRV_INST(0), ...) */
+DT_INST_FOREACH_STATUS_OKAY(...)      /* 为每个 enabled 节点生成实例 */</code></pre>
+<p>规则：<code>DT_INST_X(inst, ...)</code> ≈ 去掉 INST_ 的 <code>DT_X(DT_DRV_INST(inst), ...)</code>。</p>
+
+<h2>常见编译报错</h2>
+<table>
+  <thead><tr><th>报错现象</th><th>原因</th></tr></thead>
+  <tbody>
+    <tr><td>undefined identifier（指向某 DT_* 行）</td><td>节点不存在：alias/label 拼错，或节点没匹配 binding 导致宏未生成</td></tr>
+    <tr><td>「build error … board is unsupported」（blinky 注释）</td><td>GPIO_DT_SPEC_GET 找不到 led0（板上无 alias）</td></tr>
+    <tr><td>使用了 DT_INST_* 但报错</td><td>缺 <code>#define DT_DRV_COMPAT</code></td></tr>
+  </tbody>
+</table>
+
+<h2>查看生成值</h2>
+<p>构建产物：<code>build/zephyr/include/generated/zephyr/devicetree_generated.h</code>——搜宏名 / 节点路径 / 引脚号，看实际生成值。</p>
+
+<footer>
+  <p>Devicetree 教学工作区 · <a href="../lessons/0008-驱动侧-C代码怎么看见设备树.html">第 8 课</a> · <a href="07-排错速查地图.html">参考 07</a></p>
+</footer>
+
+</body>
+</html>

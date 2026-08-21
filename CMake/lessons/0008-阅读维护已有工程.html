@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 8 课 · 阅读/维护已有工程：排雷 Playbook（收官）</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0008 · CMake 教学工作区 · 收官课</p>
+  <h1>阅读/维护已有工程：排雷 Playbook</h1>
+  <p class="sub">前 7 课的全部能力，本课串成一把钥匙：读懂陌生工程 + 排掉真实项目里的常见坑。MISSION 的最后一环。</p>
+  <p class="meta">预计 30 分钟 · 需要终端 · 本课把 <a href="../reference/01-构建系统概念地图.html">概念地图</a> 和 <a href="../reference/02-CMake术语表.html">术语表</a> 当工具书用</p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：拿到一个陌生 CMake 工程，你知道从哪看起、用什么工具验证；面对"编译错/链接错/配置错/缓存/作用域"五类坑，你能系统定位而不是瞎猜。最后附 MISSION 验收清单。</div>
+
+<h2>1 · 读工程的路线图（拿到陌生项目先干什么）</h2>
+<ol>
+  <li><strong>先看根 CMakeLists.txt</strong>：<code>project</code>、全局 <code>option</code>、<code>add_subdirectory</code> 列表——它在"组装"什么一目了然（第 4 课）。</li>
+  <li><strong>看有没有 preset / 工具链文件</strong>：<code>CMakePresets.json</code> 告诉你"怎么配置"（第 5/6 课）；有 toolchain 说明是交叉编译（第 6 课）。</li>
+  <li><strong>数 target，连依赖</strong>：把 <code>add_executable/add_library</code> 找出来，画谁链接谁（第 3 课 target 思维）。</li>
+  <li><strong>找 find_package / FetchContent</strong>：工程依赖哪些外部库、从哪来（第 7 课）。</li>
+  <li><strong>动手验证</strong>：配置 + 构建一次，用下面的工具箱确认你的理解。</li>
+</ol>
+
+<h2>2 · 排雷工具箱（真实命令）</h2>
+<table>
+  <thead>
+    <tr><th>命令</th><th>用途</th><th>来源课程</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>cmake -LAH build</code></td><td>列出缓存变量（看"为什么这个开关是这个值"）</td><td>第 1/4 课</td></tr>
+    <tr><td><code>ninja -t commands</code></td><td>看生成脚本里<strong>真实执行的命令</strong>（第 1 课学过的规则/构建语句拆分）</td><td>第 1 课</td></tr>
+    <tr><td><code>cmake --build build --verbose</code></td><td>构建时显示完整编译/链接命令</td><td>第 1 课</td></tr>
+    <tr><td><code>message()</code> + <code>--trace</code></td><td>脚本"望远镜"；<code>cmake --trace build</code> 打印每行执行</td><td>第 2 课</td></tr>
+    <tr><td><strong>删 <code>build/</code> 重建</strong></td><td>缓存/生成物乱了的最快恢复手段（build/ 可随时删）</td><td>第 1 课</td></tr>
+  </tbody>
+</table>
+
+<h2>3 · 五类常见坑的诊断表（都附真实报错）</h2>
+<table>
+  <thead>
+    <tr><th>现象</th><th>真实报错长这样</th><th>根因排查</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>配置错</strong></td>
+      <td><code>No SOURCES given to target: utils</code><br><code>Could not find toolchain file: ...</code></td>
+      <td>空库/源文件路径写错（第 8 课）；工具链文件路径/PowerShell 引号（第 6 课）</td>
+    </tr>
+    <tr>
+      <td><strong>编译错</strong></td>
+      <td><code>fatal error: 'utils.h' file not found</code></td>
+      <td>include 路径没配；或 <code>PRIVATE</code> 该 <code>PUBLIC</code>；或<strong>没链接依赖</strong>（include 靠链接传递）</td>
+    </tr>
+    <tr>
+      <td><strong>链接错</strong></td>
+      <td><code>undefined symbol: utils_add</code></td>
+      <td>忘了 <code>target_link_libraries</code>；链接错 target；库没实现该符号</td>
+    </tr>
+    <tr>
+      <td><strong>缓存不生效</strong></td>
+      <td>改了 CMakeLists 但行为不变</td>
+      <td>删 <code>build/</code> 重建；用 <code>cmake -LAH</code> 确认缓存值（第 4 课 option 的坑）</td>
+    </tr>
+    <tr>
+      <td><strong>作用域"传不出来"</strong></td>
+      <td>子目录设了变量，父目录读到空</td>
+      <td>父→子自动，子→父要 <code>PARENT_SCOPE</code>（第 2 课口诀）</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="note"><strong>诊断铁律</strong>：永远先读<strong>第一条</strong>报错（后面的往往是连锁反应）；再想"这一步是配置期还是生成期、是编译还是链接"（第 5 课两种时间），就能把问题框到正确的桶里。</div>
+
+<h2>4 · 动手：labs/0008 三段式排雷</h2>
+<p>这个工程故意埋了 <strong>2 个 bug</strong>，按真实顺序一次暴露一个。工程结构：<code>utils</code>（库）+ <code>app</code>（可执行，调用 <code>utils_add</code>）。开始：</p>
+<pre><code>cd f:\note\CMake\labs\0008
+cmake -S . -B build -G Ninja     <span class="cmt"># 第 1 次配置 —— 撞上什么？</span></code></pre>
+
+<h3>第 1 关（配置错）</h3>
+<pre><code>CMake Error at utils/CMakeLists.txt:1 (add_library):
+  No SOURCES given to target: utils   <span class="hl">← 空库！</span></code></pre>
+<p><strong>诊断</strong>：<code>utils/CMakeLists.txt</code> 的 <code>add_library(utils STATIC)</code> 没列源文件。修复：<code>add_library(utils STATIC src/utils.c)</code>。再配置+构建——进入第 2 关。</p>
+
+<h3>第 2 关（编译错）</h3>
+<pre><code>app/main.c:2:10: fatal error: 'utils.h' file not found   <span class="hl">← 头文件找不到</span></code></pre>
+<p><strong>诊断（用工具箱）</strong>：<code>ninja -t commands</code> 看 <code>app</code> 编译命令，发现 <strong>没有任何 <code>-I</code> 指向 utils 的 include</strong>。为什么？<code>app</code> 压根<strong>没链接 <code>utils</code></strong>——第 3 课的传递依赖：include 是"链接"带过来的。修复：<code>app/CMakeLists.txt</code> 加 <code>target_link_libraries(app PRIVATE utils)</code>。再构建——成功！</p>
+<pre><code>3 + 4 = 7</code></pre>
+
+<div class="warn"><strong>为什么要你亲手排</strong>：这三关每一步的报错我都验证过、和你会看到的一字不差。重点不是"记住答案"，而是体验那个<strong>诊断动作</strong>——读第一条报错 → 归类（配置/编译/链接）→ 用工具箱验证 → 修一处 → 重来。这就是维护真实工程的日常。</div>
+
+<h2>5 · 精读推荐（本课的原始资料）</h2>
+<ul>
+  <li><strong>必读</strong>：官方 <a href="https://cmake.org/cmake/help/latest/guide/user-interaction/index.html">User Interaction Guide</a>（配置/构建/缓存的操作与 <code>-LAH</code> 等诊断）；遇到具体报错查 <a href="https://cmake.org/cmake/help/latest/">CMake 文档</a> 的 Troubleshooting 相关章节。</li>
+  <li><strong>调试脚本</strong>：<code>cmake --trace</code>（<a href="https://cmake.org/cmake/help/latest/manual/cmake.1.html">cmake(1) 手册</a>）、<code>message()</code>。</li>
+  <li><strong>进阶参考</strong>：<a href="https://crascit.com/professional-cmake/">Professional CMake</a> 的常见错误与调试章节（收录在 RESOURCES.md）。</li>
+</ul>
+
+<h2>6 · 小测验（凭记忆回答，再点选项看反馈）</h2>
+<div class="quiz">
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q1</p>
+    <p class="qtext">排错时应该先看哪条报错？</p>
+    <div class="choices">
+      <button class="choice">A. 最后一条，信息最多</button>
+      <button class="choice">B. 第一条，后面常是连锁反应</button>
+      <button class="choice">C. 中间那条，最典型</button>
+      <button class="choice">D. 全部一起看</button>
+    </div>
+    <p class="feedback">B。先读第一条真实报错并归类（配置/编译/链接/缓存/作用域），后面的往往是它的连锁反应。</p>
+  </div>
+
+  <div class="question" data-correct="3">
+    <p class="qnum">Q2</p>
+    <p class="qtext">"fatal error: 'x.h' file not found" 最不可能的原因是？</p>
+    <div class="choices">
+      <button class="choice">A. include 路径没配</button>
+      <button class="choice">B. 用了 PRIVATE 该用 PUBLIC</button>
+      <button class="choice">C. 没链接提供该头的库</button>
+      <button class="choice">D. 缓存里编译器版本太旧</button>
+    </div>
+    <p class="feedback">D。前三个都是头文件找不到的常见根因；编译器版本与"找不到头文件"无关——先把问题归类到正确的桶。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q3</p>
+    <p class="qtext">"undefined symbol: foo" 属于哪类错误？</p>
+    <div class="choices">
+      <button class="choice">A. 链接错</button>
+      <button class="choice">B. 配置错</button>
+      <button class="choice">C. 编译错</button>
+      <button class="choice">D. 缓存错</button>
+    </div>
+    <p class="feedback">A。undefined reference/symbol 是链接期错误——通常是忘了 target_link_libraries 或链接错 target。用 --verbose 看链接命令即可确认。</p>
+  </div>
+
+  <div class="question" data-correct="2">
+    <p class="qnum">Q4</p>
+    <p class="qtext">改了 CMakeLists.txt 但行为不变，最快的处理是？</p>
+    <div class="choices">
+      <button class="choice">A. 重启电脑</button>
+      <button class="choice">B. 改回原代码</button>
+      <button class="choice">C. 删 build/ 重新配置构建</button>
+      <button class="choice">D. 换个编译器</button>
+    </div>
+    <p class="feedback">C。build/ 完全是生成的，缓存/生成物混乱时删掉重建是最干净可靠的恢复手段。</p>
+  </div>
+
+</div>
+
+<h2>7 · 收官：对照 MISSION 验收</h2>
+<p>8 课学完，你现在应该能（MISSION 的 Success looks like 逐条）：</p>
+<ul>
+  <li>✅ 解释两阶段模型与"构建系统生成器"本质（第 1 课）</li>
+  <li>✅ 说清 CMakeLists.txt 每行作用：变量/作用域（第 2 课）、target（第 3 课）、组织（第 4 课）、条件/生成器表达式/预设（第 5 课）</li>
+  <li>✅ 配置嵌入式交叉编译：工具链文件、链接脚本、烧录目标（第 6 课）</li>
+  <li>✅ 读懂 find_package/FetchContent 与依赖接入（第 7 课）</li>
+  <li>✅ 系统排查常见坑（本课）</li>
+</ul>
+<p>能独立用 CMake 搭建并管理 STM32 这类嵌入式多平台工程——这正是你出发时的 MISSION。</p>
+
+<div class="q-callout note"><strong>有问题就问</strong>：8 课只是主线，CMake 的边角（install/export、CPack、复杂生成器表达式）仍值得探索。任何一课卡住、或想补深某个主题，随时找我。</div>
+
+<footer>
+  <p>CMake 教学工作区 · <a href="../reference/01-构建系统概念地图.html">概念地图</a> · <a href="../reference/03-用C的眼睛看CMake.html">用 C 的眼睛看 CMake</a> · <a href="../reference/02-CMake术语表.html">术语表</a> · 排雷场在 <code>labs/0008/</code></p>
+</footer>
+
+</body>
+</html>

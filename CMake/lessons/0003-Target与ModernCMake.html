@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 3 课 · Target 与 Modern CMake：从"变量思维"到"目标思维"</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0003 · CMake 教学工作区</p>
+  <h1>Target 与 Modern CMake：从"变量思维"到"目标思维"</h1>
+  <p class="sub">前两课我们学会"变量"。现在升级：CMake 世界的核心单位不是变量，而是 <strong>Target（目标）</strong>。这是现代 CMake 的地基，也是你能复用进嵌入式工程的关键。</p>
+  <p class="meta">预计 25 分钟 · 需要终端 · C 类比：<a href="../reference/03-用C的眼睛看CMake.html">用 C 的眼睛看 CMake</a> · 术语：<a href="../reference/02-CMake术语表.html">术语表</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：学完你能写出一个"库 + 可执行文件"的多目标工程，理解 <code>PUBLIC/PRIVATE/INTERFACE</code> 三个可见性，并亲眼看到"链接一个 target，头文件路径自动传递"的魔法。</div>
+
+<h2>1 · 原理核心：Target 是"要构建的东西"，自带属性</h2>
+<p>用你熟悉的方式打个比方——<strong>Target 就像 C 里一个自包含的"对象/结构体"</strong>：它把自己的"源码、头文件路径、宏定义、要链接的库"打包成一个自洽单元。每个 target 回答两个问题：</p>
+<ul>
+  <li><strong>它是什么</strong>：一个可执行文件（<code>add_executable</code>）还是一个库（<code>add_library</code>）？</li>
+  <li><strong>它需要什么 / 它提供什么</strong>：用 <code>target_*</code> 命令给它挂属性。</li>
+</ul>
+
+<p>创建 target 的两个命令：</p>
+<pre><code>add_executable(app main.c)                    <span class="cmt"># 一个"可执行文件"target，名叫 app</span>
+add_library(math_util STATIC src/math_util.c) <span class="cmt"># 一个"静态库"target，名叫 math_util</span></code></pre>
+
+<div class="note"><strong>C 类比</strong>：<code>add_executable</code> / <code>add_library</code> 像"定义结构体类型 + 创建实例"一步完成。之后所有 <code>target_xxx(app ...)</code> 都是"给这个实例挂字段"。target 的名字在整个工程里是<strong>全局唯一</strong>的——这就是现代 CMake 的"命名空间"。</div>
+
+<h2>2 · 新 vs 旧：为什么不能再用全局命令</h2>
+<p>在 target 思维出现之前，老式 CMake 用<strong>全局命令</strong>堆属性：</p>
+<pre><code><span class="cmt"># 老式（Legacy）：全局生效，之后所有 target 都被影响，像"全局变量"</span>
+include_directories(include)      <span class="cmt"># 影响此后所有 target</span>
+add_definitions(-DDEBUG)          <span class="cmt"># 影响此后所有 target</span></code></pre>
+
+<p>问题一目了然——它像 C 里的<strong>全局变量</strong>：任何一个子目录改一下就"污染"全部；多个库互相干扰，你根本说不清某属性是谁加的。这正是你在维护旧工程时常见的"咒语堆积"。</p>
+
+<p>现代做法（Modern CMake）是把属性<strong>绑到具体 target 上</strong>：</p>
+<pre><code>target_include_directories(math_util PUBLIC include)   <span class="cmt"># 只影响 math_util（及依赖它的人）</span>
+target_compile_definitions(app PRIVATE APP_VERSION="1.0") <span class="cmt"># 只影响 app</span></code></pre>
+
+<div class="warn"><strong>用 C 的眼睛看</strong>：全局命令 ≈ <code>#define</code> 污染所有文件；target 属性 ≈ 每个 <code>.c</code> 文件自己管自己的头文件——封装性。现代 CMake 的黄金法则就是 <strong>target 优先，能不用全局命令就不用</strong>。</div>
+
+<h2>3 · PUBLIC / PRIVATE / INTERFACE：传递依赖的"可见性"</h2>
+<p>这是本课最需要抠清的概念。同一个属性，加哪个关键字决定了它<strong>会不会传给依赖这个 target 的人</strong>：</p>
+
+<table>
+  <thead>
+    <tr><th>关键字</th><th>对 target 自己</th><th>对链接它的人</th><th>C 类比</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><strong>PRIVATE</strong></td><td>✅ 生效</td><td>❌ 不传递</td><td><code>static</code>：内部实现细节</td></tr>
+    <tr><td><strong>PUBLIC</strong></td><td>✅ 生效</td><td>✅ 传递</td><td>头文件里的公开接口：用你的人也要看到</td></tr>
+    <tr><td><strong>INTERFACE</strong></td><td>❌ 不用于自己</td><td>✅ 只传递</td><td>纯头文件库：只给"用的人"</td></tr>
+  </tbody>
+</table>
+
+<p>最常用的判断：<strong>头文件（接口）用 <code>PUBLIC</code>；只有 .c 内部用的实现细节用 <code>PRIVATE</code></strong>。比如：</p>
+<pre><code>add_library(math_util STATIC src/math_util.c)
+target_include_directories(math_util PUBLIC include)
+<span class="cmt"># PUBLIC：math_util 自己编译要 include/，谁链接它也会自动获得 include/</span></code></pre>
+
+<div class="note"><strong>传递依赖</strong>：当 <code>app</code> 链接 <code>math_util</code> 时，<code>math_util</code> 所有 <code>PUBLIC</code>（和 <code>INTERFACE</code>）属性会像"接力"一样传给它。这就是本课实验里 <code>app</code> 不写任何 include 路径也能 <code>#include "math_util.h"</code> 的原因。</div>
+
+<h2>4 · 动手：运行 labs/0003（库 + 可执行文件）</h2>
+<p>工程结构：</p>
+<pre><code>labs/0003/
+├── CMakeLists.txt              <span class="cmt"># 根：add_subdirectory 引入两个子目录</span>
+├── math_util/
+│   ├── CMakeLists.txt          <span class="cmt"># 库：add_library + target_include_directories(PUBLIC include)</span>
+│   ├── include/math_util.h
+│   └── src/math_util.c
+└── app/
+    ├── CMakeLists.txt          <span class="cmt"># 可执行：add_executable + target_link_libraries(app PRIVATE math_util)</span>
+    └── main.c                  <span class="cmt"># 直接 #include "math_util.h"</span></code></pre>
+
+<p>执行：</p>
+<pre><code>cd f:\note\CMake\labs\0003
+cmake -S . -B build -G Ninja
+cmake --build build
+.\build\app\app.exe</code></pre>
+
+<p>你会看到它输出 <code>41 + 1 = 42</code>。注意 <code>app/CMakeLists.txt</code> 里<strong>只有一行</strong> <code>target_link_libraries(app PRIVATE math_util)</code>——头文件路径是"链接"带过来的。</p>
+
+<h3>亲手做：破坏它，理解它</h3>
+<p>把 <code>math_util/CMakeLists.txt</code> 里的 <code>PUBLIC</code> 改成 <code>PRIVATE</code>，再 <code>cmake --build build</code>：</p>
+<pre><code>math_util/include/math_util.h: No such file or directory   <span class="hl">← 编译报错！</span></code></pre>
+<p>因为 <code>PRIVATE</code> 的头文件路径不传递，<code>app</code> 就找不到 <code>math_util.h</code> 了。改回 <code>PUBLIC</code> 就好。这个"亲手破坏"的实验，会让你对三个可见性的差异记得非常牢。</p>
+
+<h2>5 · 精读推荐（本课的原始资料）</h2>
+<ul>
+  <li><strong>必读</strong>：官方 <a href="https://cmake.org/cmake/help/latest/guide/tutorial/Getting%20Started%20with%20CMake.html">Tutorial Step 1</a>（Building a Library &amp; Linking）——与本课实验几乎一一对应；再看 <a href="https://cmake.org/cmake/help/latest/guide/tutorial/In-Depth%20CMake%20Target%20Commands.html">Step 4</a>（target 命令详解）。</li>
+  <li><strong>权威手册</strong>：<a href="https://cmake.org/cmake/help/latest/manual/cmake-buildsystem.7.html">cmake-buildsystem(7)</a> —— 对 target、传递依赖、PUBLIC/PRIVATE/INTERFACE 的完整定义。</li>
+  <li><strong>习惯清单</strong>：<a href="https://gist.github.com/mbinna/c61dbb39bca0e4fb7d1f73b0d66a0fd1">Effective Modern CMake</a>。</li>
+</ul>
+
+<h2>6 · 小测验（凭记忆回答，再点选项看反馈）</h2>
+<div class="quiz">
+
+  <div class="question" data-correct="2">
+    <p class="qnum">Q1</p>
+    <p class="qtext">target 是什么？</p>
+    <div class="choices">
+      <button class="choice">A. 一个 CMake 变量</button>
+      <button class="choice">B. 一个源文件</button>
+      <button class="choice">C. 一个要构建的可执行/库，自带属性</button>
+      <button class="choice">D. 一个构建脚本</button>
+    </div>
+    <p class="feedback">C。target 是 CMake 的核心单位，可执行文件或库，属性（源码、头文件、宏、链接）都挂在它身上。</p>
+  </div>
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q2</p>
+    <p class="qtext">库 B 用 <code>target_include_directories(B PUBLIC inc)</code>，可执行 A 链接 B。A 能找到 inc 里的头文件吗？</p>
+    <div class="choices">
+      <button class="choice">A. 不能，要自己在 A 里加路径</button>
+      <button class="choice">B. 能，PUBLIC 会传递</button>
+      <button class="choice">C. 能，但必须再设一次</button>
+      <button class="choice">D. 只有 B 能，A 编译会错</button>
+    </div>
+    <p class="feedback">B。PUBLIC 属性通过 target_link_libraries 传递：A 链接 B，就自动获得 B 的 PUBLIC include 路径——这是本课实验的魔法。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q3</p>
+    <p class="qtext">把 B 的 include 从 PUBLIC 改成 PRIVATE 后，A 会发生什么？</p>
+    <div class="choices">
+      <button class="choice">A. A 编译报错：找不到头文件</button>
+      <button class="choice">B. A 照常编译，没影响</button>
+      <button class="choice">C. B 自己编译失败</button>
+      <button class="choice">D. CMake 配置直接报错</button>
+    </div>
+    <p class="feedback">A。PRIVATE 不传递：B 自己还能用，但 A 拿不到 include 路径，编译时找不到头文件。改回 PUBLIC 即恢复。</p>
+  </div>
+
+  <div class="question" data-correct="3">
+    <p class="qnum">Q4</p>
+    <p class="qtext">现代 CMake 相比老式做法的核心区别是？</p>
+    <div class="choices">
+      <button class="choice">A. 用更多全局命令</button>
+      <button class="choice">B. 用变量代替 target</button>
+      <button class="choice">C. 不生成构建脚本</button>
+      <button class="choice">D. 属性绑到 target，避免全局污染</button>
+    </div>
+    <p class="feedback">D。现代 CMake 以 target 为核心、属性局部化，替代老式 include_directories() 等全局命令的"污染式"写法。</p>
+  </div>
+
+</div>
+
+<div class="q-callout note"><strong>有问题就问</strong>：PUBLIC/PRIVATE/INTERFACE 是很多人绕很久的概念，卡住就问我。下一课 <strong>子目录与组织</strong> 会教你怎么用 <code>add_subdirectory</code> + 函数/宏把工程拆得整洁可复用。</div>
+
+<footer>
+  <p>CMake 教学工作区 · <a href="../reference/01-构建系统概念地图.html">概念地图</a> · <a href="../reference/03-用C的眼睛看CMake.html">用 C 的眼睛看 CMake</a> · <a href="../reference/02-CMake术语表.html">术语表</a> · 实验在 <code>labs/0003/</code></p>
+</footer>
+
+</body>
+</html>

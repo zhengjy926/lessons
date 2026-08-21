@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 8 课 · 驱动侧：C 代码是怎么「看见」设备树的</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0008 · Devicetree 教学工作区</p>
+  <h1>驱动侧：C 代码是怎么「看见」设备树的</h1>
+  <p class="sub">前七课都在 DTS 文件的世界里。但设备树最终要服务的是 C 代码——应用和驱动靠 <code>DT_*</code> 宏家族读取节点。本课从你写过的 blinky 两行代码出发，把「DTS → 宏 → C 变量」的链条彻底解开。</p>
+  <p class="meta">预计 30 分钟 · 需要一份构建产物（任意工程的 build 目录） · 上接 <a href="0007-排错实战四步法.html">第 7 课</a> · 速查 <a href="../reference/08-DT-C-API速查地图.html">参考 08</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：看到任何 Zephyr 应用/驱动代码里的 <code>DT_ALIAS(...)</code>、<code>DT_PROP(...)</code>、<code>GPIO_DT_SPEC_GET(...)</code>、<code>DT_INST_PROP(...)</code>，你能说出它读的是 DTS 里的哪个节点、哪个属性、最终变成什么。bindings ↔ 驱动的闭环从此完整。</div>
+
+<h2>1 · 从你写过的两行 C 代码开始</h2>
+<p>你跑过的 blinky（官方 <code>zephyr/samples/basic/blinky</code>）最上面有两行：</p>
+<pre><code>#define LED0_NODE DT_ALIAS(led0)
+static const struct gpio_dt_spec led = GPIO_DT_SPEC_GET(LED0_NODE, gpios);</code></pre>
+<p>配合板 dts 里这两段（第 3 课的熟悉面孔）：</p>
+<pre><code>leds {
+    compatible = "gpio-leds";
+    green_led_1: led_1 {
+        gpios = &lt;&amp;gpiof 9 GPIO_ACTIVE_LOW&gt;;
+    };
+};
+aliases {
+    led0 = &amp;green_led_1;
+};</code></pre>
+<p>问题：<code>DT_ALIAS(led0)</code> 怎么知道 <code>led0</code> 指向 <code>led_1</code>？<code>GPIO_DT_SPEC_GET</code> 怎么知道引脚是 F 口 9 号、低电平有效？答案：<strong>构建时，工具把 DTS + binding 翻译成了 C 宏</strong>，这两行只是从宏里取值——编译期就完成了，零运行时开销（官方 API 文档原话：macro based，无调度影响，可在任意上下文使用）。</p>
+
+<h2>2 · 魔法来源：devicetree_generated.h</h2>
+<p>构建产物 <code>build/zephyr/include/generated/zephyr/devicetree_generated.h</code>（第 6、7 课见过它）就是「宏工厂」的输出。它把最终设备树里<strong>每个节点、每条属性</strong>都翻译成宏。你写的每行 dts 都对应这里面的一堆 <code>#define</code>。</p>
+<pre><code><span class="cmt">/* 打开你自己的 devicetree_generated.h 搜 "led_1" 或 "gpiof"，
+   能看到类似这样的宏（简化示意）：*/</span>
+#define DT_N_ALIAS_led0                     DT_N_PATH_leds_led_1
+#define DT_N_PATH_leds_led_1_P_gpios_PH     0x40021400        <span class="cmt">/* gpiof 基址 */</span>
+#define DT_N_PATH_leds_led_1_P_gpios_IDX_0_VAL_PIN   9        <span class="cmt">/* 引脚号 */</span>
+#define DT_N_PATH_leds_led_1_P_gpios_IDX_0_VAL_FLAGS  1       <span class="cmt">/* GPIO_ACTIVE_LOW */</span></code></pre>
+<p>（实际宏名更长，这里展示的是对应关系。别背宏名——<strong>你要用的是上层的 DT_* 接口宏</strong>，它们替你查这些。）</p>
+
+<h2>3 · 命名规则：DTS 名字 → 宏名字</h2>
+<p>所有 <code>DT_*</code> 宏的参数遵循固定规则：</p>
+<ul>
+  <li><strong>属性名</strong>：dts 里是 <code>current-speed</code>，宏参数写成<strong>小写下划线</strong> <code>current_speed</code>（连字符 → 下划线）。</li>
+  <li><strong>节点标签 / alias</strong>：直接用原标签名，如 <code>DT_NODELABEL(usart1)</code>、<code>DT_ALIAS(led0)</code>（原本就是小写下划线）。</li>
+  <li><strong>chosen 属性</strong>：<code>zephyr,console</code> → <code>DT_CHOSEN(zephyr_console)</code>（逗号 → 下划线）。</li>
+  <li><strong>compatible</strong>：<code>"st,stm32-usart"</code> → <code>st_stm32_usart</code>（供 <code>DT_DRV_COMPAT</code> 用）。</li>
+</ul>
+<blockquote>一句话：<strong>DTS 里的 <code>-</code>、<code>,</code>、<code>@</code> 到 C 里都变成 <code>_</code></strong>。</blockquote>
+
+<h2>4 · 节点定位四件套</h2>
+<p>「拿到一个节点」是第一件事，四件套对应你在 DTS 侧学过的四种引用方式：</p>
+<table>
+  <thead><tr><th>C 宏</th><th>DTS 侧对应</th><th>示例</th></tr></thead>
+  <tbody>
+    <tr><td><code>DT_ALIAS(x)</code></td><td><code>/aliases</code> 里的 <code>x = &amp;节点</code></td><td><code>DT_ALIAS(led0)</code></td></tr>
+    <tr><td><code>DT_NODELABEL(x)</code></td><td>节点标签 <code>x: node@... {}</code></td><td><code>DT_NODELABEL(usart1)</code></td></tr>
+    <tr><td><code>DT_CHOSEN(x)</code></td><td><code>/chosen</code> 里的 <code>x = &amp;节点</code></td><td><code>DT_CHOSEN(zephyr_console)</code></td></tr>
+    <tr><td><code>DT_PATH(...)</code></td><td>节点路径 <code>/a/b</code></td><td><code>DT_PATH(soc)</code></td></tr>
+  </tbody>
+</table>
+<p>另外 <code>DT_COMPAT_GET_ANY(compat)</code> 可以「按 compatible 找任意一个 enabled 节点」——应用想找「板上随便哪个串口」时常用。</p>
+
+<h2>5 · 属性读取：DT_PROP 家族</h2>
+<p>拿到节点后读属性，<code>DT_PROP(node_id, prop)</code> 是总入口：</p>
+<pre><code><span class="cmt">/* &amp;usart1 { current-speed = &lt;115200&gt;; }; */</span>
+#define MY_UART DT_NODELABEL(usart1)
+DT_PROP(MY_UART, current_speed)     <span class="cmt">/* 编译期就是 115200，可直接当常量用 */</span>
+
+<span class="cmt">/* compatible 字符串数组等需要更多信息的，还有专用变体：*/</span>
+DT_PROP_LEN(MY_UART, clocks)        <span class="cmt">/* 数组长度 */</span>
+DT_ENUM_IDX(MY_UART, some_enum)     <span class="cmt">/* enum 属性的索引（binding 里定义） */</span></code></pre>
+<p>注意：<code>DT_PROP</code> 读出的值是<strong>编译期常量</strong>——所以它能出现在数组大小、case 标签等需要常量表达式的地方。这正是设备树「配置即代码」威力的来源。</p>
+
+<h2>6 · 拆解 GPIO_DT_SPEC_GET（重点）</h2>
+<p>GPIO 是 phandle-array 属性，比单个数值复杂：它指向 GPIO 控制器 + 引脚号 + 标志。Zephyr 为此准备了专用宏，返回一个结构体（本机 <code>zephyr/include/zephyr/drivers/gpio.h</code>）：</p>
+<pre><code>struct gpio_dt_spec {
+    const struct device *port;   <span class="cmt">/* GPIO 控制器设备指针（gpiof） */</span>
+    gpio_pin_t pin;              <span class="cmt">/* 引脚号（9） */</span>
+    gpio_dt_flags_t dt_flags;    <span class="cmt">/* 标志（GPIO_ACTIVE_LOW） */</span>
+};
+
+#define GPIO_DT_SPEC_GET(node_id, prop) \
+    GPIO_DT_SPEC_GET_BY_IDX(node_id, prop, 0)</code></pre>
+<p>它把 <code>gpios = &lt;&amp;gpiof 9 GPIO_ACTIVE_LOW&gt;</code> 的三个元素一一装进三个字段——<strong>这就是「dts 一行 → C 结构体」的标准翻译模式</strong>。之后 <code>gpio_is_ready_dt(&amp;led)</code>、<code>gpio_pin_configure_dt(&amp;led, ...)</code> 都基于这个结构体工作。</p>
+<div class="note"><strong>你可能会问</strong>：第 4 课说 LED 走 <code>gpios</code>、UART 走 <code>pinctrl</code>。那 C 侧怎么拿 UART 节点？应用侧通常是 <code>DEVICE_DT_GET(DT_NODELABEL(usart1))</code> + <code>device_is_ready()</code>（第 7 课见过），然后调 <code>uart_*</code> API；pinctrl 的解析发生在驱动内部，应用不用管。</div>
+
+<h2>7 · 驱动视角：DT_INST_* 与实例化</h2>
+<p>应用代码用「通用 API」（上面这些）。<strong>驱动代码</strong>用的是「实例 API」——先声明自己支持哪个 compatible：</p>
+<pre><code><span class="cmt">/* 这是驱动源文件里的一行（示意 UART 驱动） */</span>
+#define DT_DRV_COMPAT st_stm32_usart
+
+<span class="cmt">/* 之后可用：*/</span>
+DT_DRV_INST(0)                     <span class="cmt">/* 第 0 个兼容 st,stm32-usart 的 enabled 节点 */</span>
+DT_INST_PROP(0, current_speed)     <span class="cmt">/* 等价 DT_PROP(DT_DRV_INST(0), current_speed) */</span></code></pre>
+<p>驱动不需要知道板 dts 里有几个 USART——构建系统按 compatible 统计 enabled 节点，给它们编号 0、1、2…，驱动用 <code>DT_INST_FOREACH_STATUS_OKAY</code> 之类的宏<strong>为每个节点生成一份设备实例</strong>。SoC dtsi 里几个 usart 是 disabled、板 dts 里开了几个，驱动代码一行都不用改。</p>
+<blockquote>这就闭环了：<strong>板 dts 决定「开几个」，binding 决定「属性怎么读」，驱动决定「怎么操作」，Kconfig 决定「编不编」</strong>——四个零件，各司其职（第 6 课四件套的 C 侧）。</blockquote>
+
+<h2>8 · 排错补充：编译期怎么看宏</h2>
+<p>宏是编译期的，所以「值不对」在编译时就能查：</p>
+<ul>
+  <li>搜 <code>devicetree_generated.h</code> 里的宏名（或节点路径、引脚号），看生成的值——第 7 课第 ④ 步。</li>
+  <li>编译报错信息里出现「undefined identifier」且指向某个 <code>DT_*</code> 行——通常是节点不存在（拼错 alias / label），或 binding 没匹配（宏没生成）。</li>
+  <li>「A build error on this line means your board is unsupported」——blinky 源码里的注释，说的就是 <code>GPIO_DT_SPEC_GET</code> 找不到 led0 的情况。</li>
+</ul>
+
+<h2>9 · 轻量动手</h2>
+<ol>
+  <li>打开你的工程 <code>build/zephyr/include/generated/zephyr/devicetree_generated.h</code>，搜 <code>led0</code>（或你的板对应节点），找到 <code>DT_N_ALIAS_led0</code> 的定义，对照第 2 节的示意看真实长相。</li>
+  <li>搜 <code>current_speed</code>，找到 USART 节点生成的值宏，确认就是 115200。</li>
+  <li>（挑战）在 blinky 的 main.c 里加一行 <code>printk("%d\n", DT_PROP(DT_NODELABEL(usart1), current_speed));</code>，构建烧录，串口应打印 115200——亲手验证「dts 属性 → C 常量」。</li>
+  <li>（挑战）故意把 <code>DT_ALIAS(led0)</code> 改成 <code>DT_ALIAS(led9)</code>，看编译报什么错，再改回来。</li>
+</ol>
+
+<h2>10 · 本课主读物（Primary source）</h2>
+<p>请读官方 API 参考页的<strong>前两节</strong>（不用读完全部几百个宏）：</p>
+<p><a href="https://docs.zephyrproject.org/latest/build/dts/api/api.html"><strong>Devicetree API</strong></a></p>
+<p>重点：「Node identifiers and helpers」和「Property access」两段，其余当字典。读完再对照 blinky 源码走一遍，理解立刻落地。</p>
+
+<h2>11 · 小测验（提取练习）</h2>
+<div class="quiz">
+  <div class="question" data-correct="1">
+    <p class="qnum">QUESTION 1 / 4</p>
+    <p class="qtext">DT_ALIAS(led0) 返回的是什么？</p>
+    <div class="choices">
+      <button class="choice">字符串常量 "led0"</button>
+      <button class="choice">节点标识符（编译期对象）</button>
+      <button class="choice">GPIO 设备指针</button>
+      <button class="choice">LED 的引脚编号</button>
+    </div>
+    <p class="feedback">对：DT_ALIAS 是「节点标识符」——编译期用来指代节点，不是 C 值，需要再配合 DT_PROP 等取数据。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">QUESTION 2 / 4</p>
+    <p class="qtext">dts 属性 current-speed 在 DT_PROP 里怎么写？</p>
+    <div class="choices">
+      <button class="choice">current_speed</button>
+      <button class="choice">current-speed</button>
+      <button class="choice">CURRENT_SPEED</button>
+      <button class="choice">CurrentSpeed</button>
+    </div>
+    <p class="feedback">对：DTS 名字转宏名规则——连字符变下划线，保持小写。</p>
+  </div>
+
+  <div class="question" data-correct="3">
+    <p class="qnum">QUESTION 3 / 4</p>
+    <p class="qtext">GPIO_DT_SPEC_GET 返回的结构体包含什么？</p>
+    <div class="choices">
+      <button class="choice">寄存器基址和长度</button>
+      <button class="choice">中断号和优先级</button>
+      <button class="choice">波特率和数据位</button>
+      <button class="choice">设备指针、引脚号、标志</button>
+    </div>
+    <p class="feedback">对：struct gpio_dt_spec 含 port（控制器设备指针）、pin（引脚号）、dt_flags（标志）。</p>
+  </div>
+
+  <div class="question" data-correct="2">
+    <p class="qnum">QUESTION 4 / 4</p>
+    <p class="qtext">驱动用 DT_INST_* 前必须先定义什么？</p>
+    <div class="choices">
+      <button class="choice">CONFIG_xxx=y</button>
+      <button class="choice">DT_ALIAS 别名</button>
+      <button class="choice">DT_DRV_COMPAT</button>
+      <button class="choice">DT_CHOSEN 属性</button>
+    </div>
+    <p class="feedback">对：驱动声明 DT_DRV_COMPAT（小写下划线的 compatible）后，DT_INST_* 才能按 compatible 实例化节点。</p>
+  </div>
+
+  <button class="reset" type="button">重做本课测验</button>
+</div>
+
+<h2>12 · 下一课预告</h2>
+<p>驱动侧闭环已补上。下一步最划算的是<strong>综合实战课</strong>：把你的外设清单（USART1/2、I2C1、SPI1、LED）在一个真实工程里一次配齐——从板 dts 读到 overlay 写入，再到 C 代码读节点验证，全程用前八课的技能。有疑问随时问我。</p>
+
+<footer>
+  <p>Devicetree 教学工作区 · <a href="0007-排错实战四步法.html">第 7 课</a> · <a href="../reference/08-DT-C-API速查地图.html">参考 08</a> · <a href="../RESOURCES.md">RESOURCES</a></p>
+</footer>
+
+</body>
+</html>

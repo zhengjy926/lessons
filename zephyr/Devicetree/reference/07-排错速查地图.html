@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>参考 07 · 排错速查地图</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Reference · 参考文档</p>
+  <h1>排错速查地图</h1>
+  <p class="sub">外设没起来时的完整决策表：症状 → 流水线段 → 查哪 → 看什么。</p>
+  <p class="meta">配套课程：<a href="../lessons/0007-排错实战四步法.html">第 7 课</a> · 来源：<a href="https://docs.zephyrproject.org/latest/build/dts/howtos.html">Devicetree HOWTOs</a></p>
+</header>
+
+<h2>一句话本质</h2>
+<blockquote>
+  先判断故障在<strong>合并期 / 校验期 / 运行期</strong>哪一段，再按四步法查：<strong>zephyr.dts → .config → 运行时日志 → devicetree_generated.h</strong>。
+</blockquote>
+
+<h2>流水线三段</h2>
+<table>
+  <thead><tr><th>段</th><th>发生了什么</th><th>故障表现</th></tr></thead>
+  <tbody>
+    <tr><td>① 合并期</td><td>SoC dtsi + 板 dts + overlay → zephyr.dts</td><td><code>undefined label</code> 等编译报错</td></tr>
+    <tr><td>② 校验期</td><td>binding 校验 → devicetree_generated.h</td><td>required 缺失 / 类型错 / <code>no matching binding</code></td></tr>
+    <tr><td>③ 运行期</td><td>驱动 init + 应用调用</td><td>没输出 / 引脚不对 / 设备不 ready</td></tr>
+  </tbody>
+</table>
+
+<h2>三个排错工具文件</h2>
+<table>
+  <thead><tr><th>文件</th><th>查什么</th></tr></thead>
+  <tbody>
+    <tr><td><code>build/zephyr/zephyr.dts</code></td><td>合并后最终树：节点在不在、<code>status</code> 是否 <code>"okay"</code>、pinctrl/属性对不对</td></tr>
+    <tr><td><code>build/zephyr/.config</code></td><td><code>CONFIG_SERIAL</code> / <code>CONFIG_I2C</code> / <code>CONFIG_芯片名</code> 等驱动开关</td></tr>
+    <tr><td><code>build/zephyr/include/generated/zephyr/devicetree_generated.h</code></td><td>开头块注释列出全部节点路径；各节点生成的 DT_* 宏</td></tr>
+  </tbody>
+</table>
+<p>构建时 CMake 会打印这三个关键路径（<code>-- Found BOARD.dts ...</code> / <code>-- Generated zephyr.dts ...</code> / <code>-- Generated devicetree_generated.h ...</code>）。</p>
+
+<h2>症状决策表</h2>
+<table>
+  <thead><tr><th>症状</th><th>段</th><th>原因</th><th>对策</th></tr></thead>
+  <tbody>
+    <tr><td><code>undefined label 'xxx'</code></td><td>①</td><td>标签拼写错 / 不存在</td><td>核对 SoC dtsi / pinctrl dtsi 标签名</td></tr>
+    <tr><td><code>no matching binding</code></td><td>②</td><td>compatible 拼错 / YAML 位置错</td><td>查 dts/bindings 子目录</td></tr>
+    <tr><td>required 缺失报错</td><td>②</td><td>必填属性漏写（如 pinctrl-0）</td><td>对照 binding 的 required 段</td></tr>
+    <tr><td>编译过、串口无输出</td><td>③</td><td>chosen 没指 / Kconfig 没开 / 引脚冲突</td><td>zephyr.dts + .config 交叉查</td></tr>
+    <tr><td>节点 okay 但外设不工作</td><td>③</td><td>CONFIG_xxx 没开 / 驱动 init 失败</td><td>.config + boot 日志 / device_is_ready</td></tr>
+    <tr><td>引脚功能不对</td><td>③</td><td>pinctrl 冲突（一脚两用）</td><td>zephyr.dts 交叉核对同一引脚引用</td></tr>
+    <tr><td>overlay 不生效</td><td>①</td><td>文件位置/名字错、构建缓存</td><td>zephyr.dts 对比 + <code>-p always</code> 重编</td></tr>
+  </tbody>
+</table>
+
+<h2>运行时检查</h2>
+<ul>
+  <li><code>device_is_ready()</code>：false → 驱动 init 失败（开启日志看 init 报错）</li>
+  <li>boot 日志搜驱动名 / 设备路径：<code>LOG_ERR</code> → init 失败</li>
+  <li>shell 命令 <code>devices</code>：列出已注册设备，没列出的就是没初始化</li>
+</ul>
+
+<h2>关键事实（背下来）</h2>
+<ul>
+  <li>status = <code>"okay"</code> 或<strong>没写</strong> → enabled；<code>"disabled"</code> → 不分配 struct device</li>
+  <li>子节点不会因为父节点 disabled 而自动 disabled</li>
+  <li>编译通过 ≠ 外设工作（可能 status 是 disabled / Kconfig 没开）</li>
+  <li>一个引脚同一时刻只能有一个功能（GPIO 或复用，二选一）</li>
+</ul>
+
+<footer>
+  <p>Devicetree 教学工作区 · <a href="../lessons/0007-排错实战四步法.html">第 7 课</a> · <a href="06-bindings速查地图.html">参考 06</a></p>
+</footer>
+
+</body>
+</html>

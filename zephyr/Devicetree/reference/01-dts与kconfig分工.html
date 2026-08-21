@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>参考 01 · DT / Kconfig 分工速查</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Reference · 参考文档</p>
+  <h1>DT / Kconfig 分工速查</h1>
+  <p class="sub">一张对照表：改硬件还是改软件？随时回来查。</p>
+  <p class="meta">配套课程：<a href="../lessons/0001-硬件说明书与软件开关.html">第 1 课</a> · 权威来源：<a href="https://docs.zephyrproject.org/latest/build/dts/dt-vs-kconfig.html">DT vs Kconfig</a>、<a href="https://docs.zephyrproject.org/latest/build/dts/intro-input-output.html">Input/output</a></p>
+</header>
+
+<h2>一句话本质</h2>
+<blockquote>
+  <strong>Devicetree</strong> 描述硬件及其启动配置；<strong>Kconfig</strong> 决定固件编进哪些软件支持。前者偏硬件说明书，后者偏软件裁剪开关。
+</blockquote>
+
+<h2>快速决策</h2>
+<table>
+  <thead>
+    <tr><th>你想做的事</th><th>优先动</th><th>备注</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>声明板上有某外设实例、寄存器地址、中断</td>
+      <td>Devicetree</td>
+      <td>节点 + <code>compatible</code> / <code>reg</code> 等</td>
+    </tr>
+    <tr>
+      <td>启动默认波特率、IRQ 优先级等 boot 配置</td>
+      <td>Devicetree</td>
+      <td>运行时可改，但启动值常写在 DT</td>
+    </tr>
+    <tr>
+      <td>启用 / 禁用某个硬件实例</td>
+      <td>Devicetree <code>status</code></td>
+      <td><code>"okay"</code> 启用；<code>"disabled"</code> 禁用</td>
+    </tr>
+    <tr>
+      <td>指定控制台用哪路 UART</td>
+      <td>Devicetree <code>/chosen</code></td>
+      <td>软件角色 ↔ 硬件实例的桥</td>
+    </tr>
+    <tr>
+      <td>要不要把某类驱动 / 协议栈编进固件</td>
+      <td>Kconfig</td>
+      <td>即使 DT 有节点，也可裁掉软件</td>
+    </tr>
+    <tr>
+      <td>联网、日志级别、功能裁剪</td>
+      <td>Kconfig</td>
+      <td><code>prj.conf</code> / defconfig</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>输入 → 输出（排错地图）</h2>
+<table>
+  <thead>
+    <tr><th>种类</th><th>扩展名</th><th>作用</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>板级源</td><td><code>.dts</code></td><td>这块板的硬件描述入口</td></tr>
+    <tr><td>公共包含</td><td><code>.dtsi</code></td><td>SoC / 公共片段，被 include</td></tr>
+    <tr><td>叠加</td><td><code>.overlay</code></td><td>应用层最后合并，可覆盖板级</td></tr>
+    <tr><td>绑定</td><td><code>.yaml</code></td><td>解释节点属性 → 生成 C 宏</td></tr>
+    <tr><td>合并结果</td><td><code>zephyr.dts</code></td><td>构建产物：最终树，排错首选</td></tr>
+    <tr><td>生成头</td><td><code>devicetree_generated.h</code></td><td>经 <code>devicetree.h</code> 的 <code>DT_</code> API 使用</td></tr>
+  </tbody>
+</table>
+
+<div class="warn"><strong>别混</strong>：<code>CONFIG_XXX=y</code> ≠ 配好引脚。Kconfig 开软件；引脚与节点在 Devicetree。</div>
+
+<footer>
+  <p>Devicetree 教学工作区 · <a href="../MISSION.md">MISSION</a> · <a href="../lessons/0001-硬件说明书与软件开关.html">第 1 课</a></p>
+</footer>
+
+</body>
+</html>

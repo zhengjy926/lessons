@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 5 课 · 条件与选项：让工程"可配置"</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0005 · CMake 教学工作区</p>
+  <h1>条件与选项：让工程"可配置"</h1>
+  <p class="sub">前 4 课的工程还是"写死的"。本课补上最后一块拼图：<code>if</code> 分支、<code>configure_file</code> 生成配置头、生成器表达式 <code>$&lt;&gt;</code>、<code>CMakePresets.json</code> 一键预设——工程真正"能配置"了。</p>
+  <p class="meta">预计 30 分钟 · 需要终端 · C 类比：<a href="../reference/03-用C的眼睛看CMake.html">用 C 的眼睛看 CMake</a> · 术语：<a href="../reference/02-CMake术语表.html">术语表</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：学完你能让 CMake 自动生成一个带版本号和功能开关的 <code>config.h</code>（嵌入式工程的标准做法），理解"配置期"和"生成期"两种时间，并用 preset 一键切换配置。</div>
+
+<h2>1 · 原理核心：CMake 有"两种时间"</h2>
+<p>这是本课最重要的一张地图。CMake 的求值分两个时点，很多诡异问题都源于搞混它们：</p>
+
+<table>
+  <thead>
+    <tr><th></th><th>配置期（configure）</th><th>生成期（generate）</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>什么时候</td><td><code>cmake -S . -B build</code> 执行脚本时</td><td>配置阶段末尾，生成 build.ninja 时</td></tr>
+    <tr><td>谁被求值</td><td><code>${VAR}</code>、<code>if()</code>、<code>configure_file</code>、<code>option</code></td><td><strong>生成器表达式 <code>$&lt;&gt;</code></strong></td></tr>
+    <tr><td>你能看到吗</td><td>能（<code>message</code> 打印的就是此刻的值）</td><td>不能直接看，要等生成完去读产物</td></tr>
+    <tr><td>C 类比</td><td>预处理：读时替换（参考 03）</td><td>更"晚"的一步：只有生成构建脚本时才确定</td></tr>
+  </tbody>
+</table>
+
+<div class="note"><strong>一句话记法</strong>：<code>${}</code> 是"现在就能算"（配置期已知）；<code>$&lt;&gt;</code> 是"等到生成构建脚本时才知道"（涉及目标文件名、配置类型 Debug/Release 等生成期信息）。</div>
+
+<h2>2 · if() 分支：给工程"分情况"</h2>
+<p>你在第 4 课的 <code>make_app</code> 里已经见过 <code>if()</code>。正式化一下语法与常用比较：</p>
+<pre><code>if(ENABLE_EXTRA)                      <span class="cmt"># 变量真值（参考 03：OFF/NO/0/空… 为假）</span>
+  message(STATUS "extra ON")
+elseif(APP_VERSION VERSION_GREATER "2.0")
+  message(STATUS "版本高于 2.0")
+else()
+  message(STATUS "extra OFF")
+endif()
+
+if(BUILD_TYPE STREQUAL "release")     <span class="cmt"># 字符串比较：STREQUAL（推荐，别靠真值猜）</span>
+  ...
+endif()</code></pre>
+<p>常用运算符：<code>STREQUAL</code>（字符串相等）、<code>VERSION_GREATER / VERSION_LESS</code>（版本比较）、<code>EXISTS</code>（文件/目录存在）、<code>DEFINED</code>（变量是否已定义）。</p>
+
+<h2>3 · configure_file：自动生成配置头（嵌入式标配）</h2>
+<p>场景：你想让 C 代码里有个 <code>APP_VERSION</code> 宏，值由 CMake 配置决定（版本号、编译日期、功能开关……）。手动维护 C 头文件会不同步，正确做法是<strong>从模板生成</strong>：</p>
+
+<p><strong>模板 <code>include/config.h.in</code></strong>（占位符 <code>@VAR@</code> 会被替换）：</p>
+<pre><code>#define APP_NAME    "@PROJECT_NAME@"
+#define APP_VERSION "@APP_VERSION@"
+
+<span class="hl">#cmakedefine ENABLE_EXTRA</span>    <span class="cmt"># 变量为真 → #define；为假 → 注释掉</span></code></pre>
+
+<p><strong>CMakeLists.txt</strong>（配置期执行，生成到构建目录）：</p>
+<pre><code>set(APP_VERSION "1.2.0" CACHE STRING "应用版本号")
+option(ENABLE_EXTRA "启用扩展功能" ON)
+
+configure_file(include/config.h.in ${CMAKE_CURRENT_BINARY_DIR}/config.h)
+
+add_executable(configured src/main.c)
+target_include_directories(configured PRIVATE ${CMAKE_CURRENT_BINARY_DIR})</code></pre>
+
+<div class="warn"><strong>我们踩过的真实坑（教学现场）</strong>：<code>#cmakedefine</code> 后面的<strong>宏名必须和 CMake 变量名完全一致</strong>。实验里我先写成 <code>#cmakedefine EXTRA_ENABLED</code>，但变量叫 <code>ENABLE_EXTRA</code>——名字对不上，变量被当成"未定义"，结果 <code>extra: OFF</code> 却明明开了开关。改成 <code>#cmakedefine ENABLE_EXTRA</code> 后立刻正常。记住：<strong>名字一致，一个都不能差</strong>。</div>
+
+<p>生成后的 <code>config.h</code> 长这样（在 <code>build/</code> 里，不是源码里）：</p>
+<pre><code>#define APP_NAME    "configured"
+#define APP_VERSION "2.0.0"
+#define ENABLE_EXTRA</code></pre>
+
+<h2>4 · 生成器表达式 $&lt;&gt;：生成期才求值</h2>
+<p>有时某个值要<strong>等生成构建脚本时才知道</strong>——比如目标文件的最终名字。用生成器表达式：</p>
+<pre><code>target_compile_definitions(configured PRIVATE
+    APP_VERSION_STR="${APP_VERSION}"                  <span class="cmt"># 配置期 ${}：现在就知道</span>
+    APP_TARGET_FILE="$&lt;TARGET_FILE_NAME:configured&gt;" <span class="cmt"># 生成期 $&lt;&gt;：生成时才填</span>
+)</code></pre>
+
+<p>常用生成器表达式：<code>$&lt;TARGET_FILE_NAME:tgt&gt;</code>（目标文件名）、<code>$&lt;TARGET_FILE:tgt&gt;</code>（完整路径）、<code>$&lt;CONFIG&gt;</code>（当前配置类型）、<code>$&lt;$&lt;BOOL:${VAR}&gt;:值&gt;</code>（按条件给值）。</p>
+
+<div class="note"><strong>为什么不能都用 <code>${}</code></strong>：<code>${}</code> 在配置期就固定了，拿不到"目标文件名/配置类型"这类生成期才知道的东西。以后做嵌入式，<code>$&lt;CONFIG&gt;</code>（按 Debug/Release 给不同优化/宏）会很常用。</div>
+
+<h2>5 · CMakePresets.json：把配置存成"预设"</h2>
+<p>随着 <code>-D</code> 参数变多，命令行越来越长。把常用配置存成可命名、可继承的预设：</p>
+<pre><code>{
+  "version": 6,
+  "configurePresets": [
+    { "name": "default", "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": { "APP_VERSION": "2.0.0", "ENABLE_EXTRA": "ON" } },
+    { "name": "min", "inherits": "default",
+      "cacheVariables": { "ENABLE_EXTRA": "OFF" } }
+  ]
+}</code></pre>
+<p>用法（不用再敲 <code>-G</code>/<code>-B</code>/<code>-D</code> 一长串）：</p>
+<pre><code>cmake --preset default    <span class="cmt"># 开扩展功能</span>
+cmake --preset min        <span class="cmt"># 继承 default，只关扩展功能</span></code></pre>
+<p><code>inherits</code> 实现"预设继承"：子预设只写差异，其他全从父预设来——和 C 的"默认参数/结构体继承"思路同源。</p>
+
+<h2>6 · 动手：运行 labs/0005</h2>
+<pre><code>cd f:\note\CMake\labs\0005
+cmake --preset default        <span class="cmt"># 配置（自动用 Ninja，build 目录、缓存变量都来自预设）</span>
+cmake --build build
+.\build\configured.exe</code></pre>
+<p>输出（与下面一致）：</p>
+<pre><code>app name : configured
+app ver  : 2.0.0     <span class="hl">← 预设把默认 1.2.0 覆盖成了 2.0.0</span>
+extra    : ON        <span class="hl">← #cmakedefine 生效（变量名一致！）</span>
+file     : configured.exe   <span class="hl">← 生成器表达式 $&lt;&gt; 填好的值</span></code></pre>
+
+<p>然后做实验：</p>
+<ol>
+  <li><code>cmake --preset min</code> 再构建运行 → <code>extra</code> 变 <code>OFF</code>（预设继承 + 开关切换）</li>
+  <li>打开 <code>build/config.h</code>，看看 <code>@VAR@</code> 被替换成了什么；再打开 <code>build/CMakeCache.txt</code> 找 <code>APP_VERSION</code> 和 <code>ENABLE_EXTRA</code></li>
+  <li>把 <code>CMakeLists.txt</code> 里的 <code>ENABLE_EXTRA</code> 默认值改成 <code>OFF</code>、<code>config.h.in</code> 里宏名故意改错（如 <code>EXTRA</code>），看会发生什么——体会"名字必须一致"</li>
+</ol>
+
+<h2>7 · 精读推荐（本课的原始资料）</h2>
+<ul>
+  <li><strong>必读</strong>：官方 <a href="https://cmake.org/cmake/help/latest/guide/tutorial/Configuration%20and%20Cache%20Variables.html">Tutorial Step 3</a>（Configuration &amp; Cache Variables，含 CMakePresets.json）与 <a href="https://cmake.org/cmake/help/latest/guide/tutorial/Miscellaneous%20Features.html">Step 11 · Exercise 2</a>（Generator Expressions）。</li>
+  <li><strong>命令</strong>：<a href="https://cmake.org/cmake/help/latest/command/configure_file.html">configure_file()</a>、<a href="https://cmake.org/cmake/help/latest/manual/cmake-generator-expressions.7.html">cmake-generator-expressions(7)</a>、<a href="https://cmake.org/cmake/help/latest/manual/cmake-presets.7.html">cmake-presets(7)</a>。</li>
+</ul>
+
+<h2>8 · 小测验（凭记忆回答，再点选项看反馈）</h2>
+<div class="quiz">
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q1</p>
+    <p class="qtext"><code>${VAR}</code> 与 <code>$&lt;VAR&gt;</code> 的区别是？</p>
+    <div class="choices">
+      <button class="choice">A. 两者一样，只是写法不同</button>
+      <button class="choice">B. ${} 配置期求值，$&lt;&gt; 生成期求值</button>
+      <button class="choice">C. ${} 生成期求值，$&lt;&gt; 配置期求值</button>
+      <button class="choice">D. 都是运行时求值</button>
+    </div>
+    <p class="feedback">B。${} 在配置期执行脚本时就替换；$&lt;&gt; 生成器表达式要到"生成构建脚本"时才求值，能拿到目标名、配置类型等生成期信息。</p>
+  </div>
+
+  <div class="question" data-correct="3">
+    <p class="qnum">Q2</p>
+    <p class="qtext"><code>#cmakedefine ENABLE_EXTRA</code> 生效的条件是？</p>
+    <div class="choices">
+      <button class="choice">A. 只要写了这行就生效</button>
+      <button class="choice">B. 变量 ENABLE 为真</button>
+      <button class="choice">C. 变量 EXTRA 为真</button>
+      <button class="choice">D. 同名变量 ENABLE_EXTRA 为真</button>
+    </div>
+    <p class="feedback">D。宏名必须与 CMake 变量名完全一致；变量为真 → 生成 #define，为假 → 注释掉。名字不一致会被当成"未定义"（本课实验踩过的坑）。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q3</p>
+    <p class="qtext">configure_file 生成的文件通常放在哪？</p>
+    <div class="choices">
+      <button class="choice">A. 构建目录，由 CMake 生成</button>
+      <button class="choice">B. 源码目录，和 .c 放一起</button>
+      <button class="choice">C. 系统目录</button>
+      <button class="choice">D. 不落盘，只在内存</button>
+    </div>
+    <p class="feedback">A。生成到 ${CMAKE_CURRENT_BINARY_DIR}（构建目录），源码里要 include 它就得把构建目录加进 target 的 include 路径。生成物不污染源码。</p>
+  </div>
+
+  <div class="question" data-correct="2">
+    <p class="qnum">Q4</p>
+    <p class="qtext">preset 里 <code>"inherits": "default"</code> 的作用是？</p>
+    <div class="choices">
+      <button class="choice">A. 复制 default 的源码</button>
+      <button class="choice">B. 删除 default 的配置</button>
+      <button class="choice">C. 继承父预设，只写差异</button>
+      <button class="choice">D. 和 default 完全无关</button>
+    </div>
+    <p class="feedback">C。预设继承：子预设只覆盖想改的项（如关掉 ENABLE_EXTRA），其余全从父预设继承，避免重复写一长串参数。</p>
+  </div>
+
+</div>
+
+<div class="q-callout note"><strong>有问题就问</strong>："两种时间"（配置期/生成期）是 CMake 进阶的分水岭，值得停下来抠透。下一课就是主线的高潮——<strong>嵌入式交叉编译</strong>：工具链文件、<code>-DCMAKE_TOOLCHAIN_FILE</code>、链接脚本，用 CMake 构建真正的 ARM 固件。</div>
+
+<footer>
+  <p>CMake 教学工作区 · <a href="../reference/01-构建系统概念地图.html">概念地图</a> · <a href="../reference/03-用C的眼睛看CMake.html">用 C 的眼睛看 CMake</a> · <a href="../reference/02-CMake术语表.html">术语表</a> · 实验在 <code>labs/0005/</code></p>
+</footer>
+
+</body>
+</html>

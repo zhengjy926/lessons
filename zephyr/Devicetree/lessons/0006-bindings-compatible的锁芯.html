@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 6 课 · bindings：compatible 的「锁芯」</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0006 · Devicetree 教学工作区</p>
+  <h1>bindings：compatible 的「锁芯」</h1>
+  <p class="sub">前五课你读写节点时，`compatible` 只是个字符串。但构建系统凭什么知道 `gpios` 必须是 phandle-array、`current-speed` 是整数？凭的就是一份 YAML 文件——binding。它是「新增外设节点」拼图的最后一块。</p>
+  <p class="meta">预计 25 分钟 · 全部对照本机 Zephyr 仓库文件（只读） · 上接 <a href="0005-overlay应用补丁不动板文件.html">第 5 课</a> · 速查 <a href="../reference/06-bindings速查地图.html">参考 06</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：看到一份 <code>compatible = "xxx,yyy"</code> 的节点，你能说出「它在哪份 YAML 里被定义、那份 YAML 管了节点里的哪些属性」；将来外接一颗 SoC 里没有的芯片，你知道要补节点 + binding 两样东西，缺一不可。</div>
+
+<h2>1 · 钥匙和锁芯：compatible 与 binding</h2>
+<p>回顾第 3 课的 leds 节点：</p>
+<pre><code>leds {
+    compatible = "gpio-leds";
+    led_0 {
+        gpios = &lt;&amp;gpiof 9 GPIO_ACTIVE_HIGH&gt;;
+    };
+};</code></pre>
+<p><code>compatible = "gpio-leds"</code> 是节点给构建系统的「钥匙串」。构建系统拿这把钥匙去找「锁芯」——一份名为 <code>gpio-leds.yaml</code> 的文件，这就是 <strong>binding</strong>。</p>
+<blockquote>
+  <strong>binding</strong>（Zephyr 官方定义，<a href="https://docs.zephyrproject.org/latest/build/dts/bindings-intro.html">Introduction to Devicetree Bindings</a>）：一份 YAML 文件，描述「compatible 为某个字符串的节点」可以有哪些属性、每个属性是什么类型、哪些必填。构建系统用它校验节点，并把节点内容翻译成 C 宏。
+</blockquote>
+<p>每个节点背后都有一份 binding——你在前面课程里写的每一行属性，都被某份 binding 校验过。只是平时它躲在构建系统背后，你看不见。</p>
+
+<h2>2 · binding 的三步工作</h2>
+<p>官方文档给了一个最简例子（<a href="https://docs.zephyrproject.org/latest/build/dts/bindings-intro.html">Bindings intro</a>），我们拆开看：</p>
+
+<pre><code><span class="cmt">/* DTS 里的节点 */</span>
+bar-device {
+    compatible = "foo-company,bar-device";
+    num-foos = &lt;3&gt;;
+};
+
+<span class="cmt">/* 匹配它的 binding（YAML） */</span>
+compatible: "foo-company,bar-device"
+
+properties:
+  num-foos:
+    type: int
+    required: true</code></pre>
+
+<h3>第 ① 步：匹配</h3>
+<p>节点 <code>compatible</code> 的字符串与 binding 的 <code>compatible:</code> 一行<strong>完全一致</strong>即匹配。节点写多个 compatible 时（如 <code>"foo-company,baz-device", "generic-baz-device"</code>），构建系统按顺序找，取第一个匹配成功的。</p>
+
+<h3>第 ② 步：校验</h3>
+<p>匹配成功后，构建系统按 binding 检查节点：</p>
+<ul>
+  <li><code>required: true</code> 的属性必须有——缺了直接<strong>构建报错</strong>。</li>
+  <li>类型必须对——<code>type: int</code> 的属性不能写成字符串。</li>
+  <li>数值范围（<code>min</code> / <code>max</code>）、枚举（<code>enum</code>）也会查。</li>
+</ul>
+<p>官方例子：如果 <code>bar-device</code> 节点少了 <code>num-foos</code>，构建报错——因为 binding 里它 <code>required: true</code>。这是好事：错误在编译期暴露，而不是烧进去才发现。</p>
+
+<h3>第 ③ 步：生成 C 宏</h3>
+<p>校验通过后，构建系统把节点内容写进 <code>build/zephyr/include/generated/devicetree_generated.h</code>，驱动 C 代码用 <code>DT_*</code> 宏家族（<code>DT_PROP(...)</code>、<code>DT_GPIO_SPEC_GET(...)</code> 等）读出来。你第 3 课看到的 <code>GPIO_DT_SPEC_GET(LED0_NODE, gpios)</code> 背后就是这一步产出的宏。</p>
+<p>（驱动怎么写 C 代码——那是另一门课；本课只需要知道「binding 决定了生成哪些宏」，闭环就通了。）</p>
+
+<h2>3 · 解剖两个你见过的真实 binding</h2>
+
+<h3>① gpio-leds.yaml —— 你 leds 节点的「锁芯」</h3>
+<p>本机路径：<code>zephyr/dts/bindings/led/gpio-leds.yaml</code></p>
+<pre><code>description: |
+  Group of GPIO-controlled LEDs.
+  Each LED is defined in a child node of the gpio-leds node.
+
+compatible: "gpio-leds"
+
+child-binding:
+  description: GPIO LED child node
+  include:
+    - name: led-node.yaml
+      property-allowlist:
+        - label
+  properties:
+    gpios:
+      type: phandle-array
+      required: true</code></pre>
+<p>读法：</p>
+<ul>
+  <li><code>compatible: "gpio-leds"</code> —— 匹配哪个节点。</li>
+  <li><code>child-binding:</code> —— <strong>子节点</strong>（<code>led_0</code>、<code>led_1</code>）自己的规则。子节点没有 compatible，它们的规则由父节点 binding 的 child-binding 提供。这解释了为什么 <code>led_0</code> 不写 compatible 也能被理解。</li>
+  <li><code>gpios: type: phandle-array, required: true</code> —— 每个 LED 子节点必须有一个 <code>gpios</code> 属性，且格式是「GPIO 控制器引用 + 引脚号 + 标志」。你在第 3 课写的 <code>gpios = &lt;&amp;gpiof 9 GPIO_ACTIVE_HIGH&gt;</code> 正是这个格式。</li>
+</ul>
+
+<h3>② st,stm32-usart.yaml —— 你 usart 节点的「锁芯」</h3>
+<p>本机路径：<code>zephyr/dts/bindings/serial/st,stm32-usart.yaml</code></p>
+<pre><code>description: STM32 USART
+
+compatible: "st,stm32-usart"
+
+include: st,stm32-uart-base.yaml</code></pre>
+<p>只有 5 行？因为所有属性都通过 <code>include</code> 从 <code>st,stm32-uart-base.yaml</code> 继承。打开 base 文件你能看到熟悉的名字：</p>
+<pre><code>properties:
+  reg:      { required: true }
+  clocks:   { required: true }
+  resets:   { required: true }
+  interrupts: { required: true }
+  pinctrl-0:   { required: true }
+  pinctrl-names: { required: true }
+  current-speed:
+    default: 115200
+  single-wire: { type: boolean }</code></pre>
+<p>这里有个有趣的事实：你在板 dts 里写 <code>current-speed = &lt;115200&gt;</code> 其实可以省略——binding 的 <code>default: 115200</code> 会兜底。而 <code>pinctrl-0</code> / <code>pinctrl-names</code> 标了 <code>required: true</code>——所以第 3 课的「启用外设三件套」里它们俩是硬性的，漏了构建直接报错。这就是你那些「为什么少写一行就不编译」的答案。</p>
+
+<h2>4 · 属性类型速查</h2>
+<p>binding 里最常见的 <code>type</code> 值：</p>
+<table>
+  <thead><tr><th>type</th><th>含义</th><th>DTS 写法示例</th><th>你见过它的地方</th></tr></thead>
+  <tbody>
+    <tr><td><code>int</code></td><td>单个整数</td><td><code>current-speed = &lt;115200&gt;</code></td><td>USART 波特率</td></tr>
+    <tr><td><code>boolean</code></td><td>开关（存在即 true）</td><td><code>single-wire;</code></td><td>USART 单线模式</td></tr>
+    <tr><td><code>string</code></td><td>字符串</td><td><code>label = "User LD1"</code></td><td>LED 标签</td></tr>
+    <tr><td><code>phandle</code></td><td>引用另一个节点</td><td><code>clocks = &lt;&amp;pll&gt;</code></td><td>时钟（第 3 课板 dts）</td></tr>
+    <tr><td><code>phandle-array</code></td><td>节点引用 + 参数列表</td><td><code>gpios = &lt;&amp;gpiof 9 GPIO_ACTIVE_HIGH&gt;</code></td><td>GPIO / pinctrl</td></tr>
+    <tr><td><code>array</code></td><td>整数数组</td><td><code>div-m = &lt;8&gt;</code>（本质）</td><td>PLL 分频</td></tr>
+  </tbody>
+</table>
+<p>另有 <code>uint8-array</code>（MAC 地址等）、<code>string-array</code> 等，用到再查。</p>
+
+<h2>5 · binding 放哪里 &amp; 找不到会怎样</h2>
+<p>官方规定：构建系统只在各来源的 <code>dts/bindings</code> 子目录里找 YAML 文件（<a href="https://docs.zephyrproject.org/latest/build/dts/bindings-intro.html#where-bindings-are-located">Where bindings are located</a>）：</p>
+<ul>
+  <li>Zephyr 仓库本身（<code>zephyr/dts/bindings/</code>）</li>
+  <li>你的应用目录（<code>&lt;app&gt;/dts/bindings/</code>）</li>
+  <li><code>DTS_ROOT</code> CMake 变量指到的目录</li>
+  <li>Zephyr module 声明了 <code>dts_root</code> 的目录</li>
+</ul>
+<div class="warn"><strong>报错长相</strong>：节点 <code>compatible</code> 字符串在以上所有目录里都找不到匹配 binding，构建会报错（大意）：<br>
+<code>compatible 'xxx' has no matching binding</code>。<br>
+看到它，第一反应：查拼写，或查这份 YAML 是否放进了 <code>dts/bindings</code> 子目录（直接放应用根目录会被忽略）。</div>
+
+<h2>6 · 概念闭环：新增一颗外接芯片需要什么</h2>
+<p>现在把整条线串起来。假设你的 F407 板外接一颗 I2C 温度传感器 TMP112（Zephyr 官方支持）：</p>
+
+<div class="pipeline">
+  <div class="pipe-stage">
+    <div class="st">① 节点</div>
+    <div class="io">overlay 里写 &amp;i2c1 下加子节点</div>
+    <div class="tool">你会的（第 5 课）</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">② binding</div>
+    <div class="io">ti,tmp112.yaml（Zephyr 自带）</div>
+    <div class="tool">本课主题</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">③ 驱动</div>
+    <div class="io">drivers/sensor/tmp112.c</div>
+    <div class="tool">Zephyr 自带（本课只认概念）</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">④ Kconfig</div>
+    <div class="io">CONFIG_TMP112=y</div>
+    <div class="tool">第 1 课</div>
+  </div>
+</div>
+
+<p>overlay 里这样写（这是 Zephyr 传感器节点的标准写法）：</p>
+<pre><code>&amp;i2c1 {
+    tmp112: tmp112@48 {
+        compatible = "ti,tmp112";
+        reg = &lt;0x48&gt;;          <span class="cmt">/* I2C 地址（binding: i2c-device.yaml 要求） */</span>
+        status = "okay";
+    };
+};</code></pre>
+<p>构建系统会拿 <code>"ti,tmp112"</code> 去匹配 <code>zephyr/dts/bindings/sensor/ti,tmp112.yaml</code>（本机真实文件，打开看看：它有 <code>conversion-rate</code>（带 enum 枚举）、<code>extended-mode</code>（boolean）、<code>t-low-micro-c</code> 等属性，还 <code>include: [sensor-device.yaml, i2c-device.yaml]</code>——从 i2c-device.yaml 继承了 <code>reg</code> 必填规则）。</p>
+<p>最后在 <code>prj.conf</code> 加 <code>CONFIG_TMP112=y</code>，驱动代码会通过 binding 生成的宏拿到 <code>reg</code>、<code>conversion-rate</code> 等值。</p>
+<blockquote>四个零件缺一不可：<strong>节点描述「硬件在哪」、binding 描述「属性长什么样」、驱动描述「怎么操作」、Kconfig 描述「编不编进来」</strong>。前三个都在 DT 生态里，第四个在 Kconfig 生态里——第 1 课的分工始终成立。</blockquote>
+
+<h2>7 · 轻量动手（只读为主）</h2>
+<ol>
+  <li>打开本机 <code>zephyr/dts/bindings/led/gpio-leds.yaml</code>，对照第 3 课教学骨架的 leds 节点，逐行核对「binding 里的哪条规则对应节点里的哪行」。<code>GPIO_ACTIVE_HIGH</code> 这个常量则来自 GPIO binding 的 <code>phandle-array</code> 参数定义。</li>
+  <li>打开 <code>zephyr/dts/bindings/serial/st,stm32-uart-base.yaml</code>，找出：哪些属性 <code>required: true</code>？<code>current-speed</code> 的默认值是多少？（答案：115200）</li>
+  <li>打开 <code>zephyr/dts/bindings/sensor/ti,tmp112.yaml</code>，用第 4 节类型表给它每个属性标类型。</li>
+  <li>（可选）在 Zephyr 里随便找一个你认识的 compatible 字符串（如 <code>"gpio-leds"</code>），用全文搜索找它对应的 yaml 文件，感受「compatible 与文件名一致」的惯例。</li>
+</ol>
+
+<h2>8 · 本课主读物（Primary source）</h2>
+<p>请读官方文档这篇（很短，10 分钟）：</p>
+<p><a href="https://docs.zephyrproject.org/latest/build/dts/bindings-intro.html"><strong>Introduction to Devicetree Bindings</strong></a></p>
+<p>读完建议顺手浏览「Devicetree bindings syntax」参考页的属性类型清单（不用背，当字典）。</p>
+
+<h2>9 · 小测验（提取练习）</h2>
+<div class="quiz">
+  <div class="question" data-correct="2">
+    <p class="qnum">QUESTION 1 / 4</p>
+    <p class="qtext">构建系统把 DTS 节点匹配到 binding 的依据是？</p>
+    <div class="choices">
+      <button class="choice">节点在文件里的行号</button>
+      <button class="choice">节点的 label 名字</button>
+      <button class="choice">compatible 字符串</button>
+      <button class="choice">status 属性值</button>
+    </div>
+    <p class="feedback">对：compatible 是匹配钥匙，与 binding 的 compatible 一行完全一致才算匹配。</p>
+  </div>
+
+  <div class="question" data-correct="1">
+    <p class="qnum">QUESTION 2 / 4</p>
+    <p class="qtext">binding 里标了 required: true 的属性，节点里却没写，会怎样？</p>
+    <div class="choices">
+      <button class="choice">构建通过，运行时用默认值</button>
+      <button class="choice">构建报错</button>
+      <button class="choice">构建通过，但产生警告</button>
+      <button class="choice">zephyr.dts 自动补上该属性</button>
+    </div>
+    <p class="feedback">对：required 校验在构建期完成，缺失即失败——错误暴露得越早越好。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">QUESTION 3 / 4</p>
+    <p class="qtext">leds 节点里 led_0 子节点没有 compatible，为什么还能被理解？</p>
+    <div class="choices">
+      <button class="choice">父节点 binding 的 child-binding 提供规则</button>
+      <button class="choice">子节点自动继承父节点 compatible</button>
+      <button class="choice">没有 compatible 的节点不需要 binding</button>
+      <button class="choice">led_0 名字本身就含信息</button>
+    </div>
+    <p class="feedback">对：无 compatible 的子节点由父 binding 的 child-binding 描述（gpio-leds.yaml 正是这样）。</p>
+  </div>
+
+  <div class="question" data-correct="3">
+    <p class="qnum">QUESTION 4 / 4</p>
+    <p class="qtext">你为自己的外接芯片写的新 binding 文件应放在哪？</p>
+    <div class="choices">
+      <button class="choice">应用根目录随便放</button>
+      <button class="choice">zephyr/dts/bindings/ 里</button>
+      <button class="choice">board 的 dts 目录</button>
+      <button class="choice">应用 dts/bindings/ 子目录</button>
+    </div>
+    <p class="feedback">对：构建系统只在 dts/bindings 子目录找（应用、Zephyr 仓库、模块等）；直接放应用根目录会被忽略。</p>
+  </div>
+
+  <button class="reset" type="button">重做本课测验</button>
+</div>
+
+<h2>10 · 下一课预告</h2>
+<p>至此「读写节点」的拼图齐了。第 7 课是收尾的<span style="color:var(--bad)"><strong>排错实战</strong></span>：外设没起来时，按什么顺序查 zephyr.dts、查 status、查 Kconfig、查 devicetree_generated.h——把你的使命第 4 条成功标准练成肌肉记忆。有疑问随时问我。</p>
+
+<footer>
+  <p>Devicetree 教学工作区 · <a href="0005-overlay应用补丁不动板文件.html">第 5 课</a> · <a href="../reference/06-bindings速查地图.html">参考 06</a> · <a href="../RESOURCES.md">RESOURCES</a></p>
+</footer>
+
+</body>
+</html>

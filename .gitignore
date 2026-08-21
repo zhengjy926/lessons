@@ -1,0 +1,50 @@
+# ---- 构建产物 ----
+build/
+Build/
+out/
+cmake-build-*/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+Makefile
+*.ninja
+.ninja_*
+
+# ---- 编译器 / 链接器产物 ----
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+*.exe
+*.elf
+*.map
+*.i
+*.s.bak
+
+# ---- 工具链生成物 ----
+*.pyc
+__pycache__/
+*.egg-info/
+
+# ---- 依赖与第三方 ----
+node_modules/
+
+# ---- 编辑器 / IDE ----
+.vscode/
+.idea/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+
+# ---- 系统文件 ----
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- 日志 ----
+*.log

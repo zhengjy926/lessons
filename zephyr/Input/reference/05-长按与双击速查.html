@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>参考 05 · 长按与双击速查</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Reference · 参考文档</p>
+  <h1>长按与双击速查</h1>
+  <p class="sub">伪设备听原始键码，再抛出短按 / 长按 / 双击的新 code。</p>
+  <p class="meta">配套：<a href="../lessons/0004-sync与长按双击.html">第 4 课</a> · 来源：<a href="https://docs.zephyrproject.org/latest/build/dts/api/bindings/input/zephyr%2Cinput-longpress.html">input-longpress</a>、<a href="https://docs.zephyrproject.org/latest/build/dts/api/bindings/input/zephyr%2Cinput-double-tap.html">input-double-tap</a></p>
+</header>
+
+<h2>分层</h2>
+<pre><code>gpio-keys          → INPUT_KEY_0 press/release
+input-longpress    → 再报 short-code / long-code
+input-double-tap   → 再报 double-tap-code
+应用回调           → 按 code（或按 dev）处理</code></pre>
+
+<h2>长按节点（示例：你的 key0）</h2>
+<pre><code>longpress0: longpress_0 {
+    compatible = "zephyr,input-longpress";
+    input = &lt;&amp;gpio_keys&gt;;
+    input-codes = &lt;INPUT_KEY_0&gt;;
+    short-codes = &lt;INPUT_KEY_A&gt;;
+    long-codes  = &lt;INPUT_KEY_X&gt;;
+    long-delay-ms = &lt;1000&gt;;
+};</code></pre>
+<table>
+  <thead>
+    <tr><th>操作</th><th>额外语义码</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>按下后在 delay 内松开</td><td><code>short-codes</code> 一对 press+release（若配置了）</td></tr>
+    <tr><td>按住超过 delay</td><td>先 <code>long-codes</code> press，松手再 release</td></tr>
+  </tbody>
+</table>
+
+<h2>双击节点（示例：你的 key1）</h2>
+<pre><code>double_tap0: double_tap_0 {
+    compatible = "zephyr,input-double-tap";
+    input = &lt;&amp;gpio_keys&gt;;
+    input-codes = &lt;INPUT_KEY_1&gt;;
+    double-tap-codes = &lt;INPUT_KEY_C&gt;;
+    double-tap-delay-ms = &lt;300&gt;;
+};</code></pre>
+<table>
+  <thead>
+    <tr><th>操作</th><th>结果</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>窗口内连按两下</td><td>报 <code>double-tap-codes</code> press+release</td></tr>
+    <tr><td>只按一下</td><td>双击设备<strong>不</strong>单独报「单击成功」码</td></tr>
+  </tbody>
+</table>
+
+<div class="warn"><strong>双击局限</strong>：没有类似 longpress 的 short-codes。原始 <code>KEY_1</code> 仍会从 gpio-keys 出来；双击时 = 两次原始事件 + 一次双击码。</div>
+
+<div class="warn"><strong>订阅全部设备时</strong>：<code>INPUT_CALLBACK_DEFINE(NULL, …)</code> 会同时看到原始码与映射码。可按 <code>evt-&gt;code</code> 过滤，或把宏的第一个参数改成伪设备指针只听映射结果。联动 LED/蜂鸣器时优先只订伪设备，避免短按连触发两次——详见 <a href="06-设备过滤与输出联动速查.html">参考 06</a> / <a href="../lessons/0005-联动输出与设备过滤.html">第 5 课</a>。</div>
+
+<h2>两条实现路径</h2>
+<table>
+  <thead>
+    <tr><th>路径</th><th>何时用</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>DT 伪设备</td><td>短按/长按/双击语义固定，想少写定时器</td></tr>
+    <tr><td>回调里自写 delayable work</td><td>三击、分级长按、与复杂状态机强绑定</td></tr>
+  </tbody>
+</table>
+
+<footer>
+  <p>Input 教学工作区 · <a href="../lessons/0004-sync与长按双击.html">第 4 课</a> · <a href="04-sync标志速查.html">sync 速查</a></p>
+</footer>
+
+</body>
+</html>

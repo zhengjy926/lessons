@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 7 课 · 排错实战：外设没起来？一条流水线查到底</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0007 · Devicetree 教学工作区（收尾课）</p>
+  <h1>排错实战：外设没起来？一条流水线查到底</h1>
+  <p class="sub">六课的知识，最终都服务于一件事：外设没起来时，不再瞎试。本课把「报错 → 现象 → 查哪 → 看什么」编成一条固定的排查流水线，并在最后把七课串成一张完整地图。</p>
+  <p class="meta">预计 25 分钟 · 需要一份构建产物（任意工程的 build 目录） · 上接 <a href="0006-bindings-compatible的锁芯.html">第 6 课</a> · 速查 <a href="../reference/07-排错速查地图.html">参考 07</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：你不再对着「外设没起来」发愣。给你任何一个症状，你能说出它属于哪一段（合并期 / 校验期 / 运行期）、去哪个文件看、看什么字段。这就是使命第 4 条成功标准：「先查 zephyr.dts 与节点是否 okay，再查 Kconfig」。</div>
+
+<h2>1 · 排错的总地图：数据流水线三段</h2>
+<p>从第 1 课到第 6 课，你学的所有东西都发生在一条流水线上。故障发生在哪一段，决定你查什么：</p>
+
+<div class="pipeline">
+  <div class="pipe-stage">
+    <div class="st">① 合并期</div>
+    <div class="io">SoC dtsi + 板 dts + overlay → zephyr.dts</div>
+    <div class="tool">错：undefined label 等编译报错</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">② 校验期</div>
+    <div class="io">binding 校验 → devicetree_generated.h</div>
+    <div class="tool">错：required 缺失 / 类型错 / no binding</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">③ 运行期</div>
+    <div class="io">驱动 init + 应用调用 → 硬件行为</div>
+    <div class="tool">错：没输出 / 引脚不对 / 设备不 ready</div>
+  </div>
+</div>
+
+<blockquote>
+  <strong>第一判断</strong>：编译报错 → ①②；能编译但不好使 → ③。<br>
+  编译能过，说明语法、标签、binding 全对——问题基本在「节点状态 / 引脚 / Kconfig / 驱动初始化」。
+</blockquote>
+
+<h2>2 · 排查四步法（按顺序走，别跳）</h2>
+
+<h3>第 ① 步：看 zephyr.dts —— 节点到底长什么样</h3>
+<p>构建产物 <code>build/zephyr/zephyr.dts</code> 是合并后的最终树（官方 HOWTO <a href="https://docs.zephyrproject.org/latest/build/dts/howtos.html">Get your devicetree</a>）。构建时 CMake 会打印它的位置：</p>
+<pre><code>-- Found BOARD.dts: .../boards/xxx/xxx.dts
+-- Generated zephyr.dts: .../build/zephyr/zephyr.dts
+-- Generated devicetree_generated.h: .../build/zephyr/include/generated/zephyr/devicetree_generated.h</code></pre>
+<p>搜索你的外设节点名，核对三件事：</p>
+<ol>
+  <li><strong>节点在不在</strong>——不在？overlay 没生效（文件位置 / 名字错），或节点名拼错。</li>
+  <li><strong><code>status = "okay"</code></strong>——官方定义：status 为 <code>"okay"</code> 或<strong>没写</strong>的节点才 enabled；<code>"disabled"</code> 的节点<strong>不会分配 struct device</strong>，驱动根本不初始化（<a href="https://docs.zephyrproject.org/latest/build/dts/intro-syntax-structure.html">Syntax and structure</a>）。</li>
+  <li><strong>属性值对不对</strong>——pinctrl-0 引用的标签、current-speed、reg……overlay 里写没写进去。</li>
+</ol>
+
+<h3>第 ② 步：看 .config —— 驱动编进来了吗</h3>
+<p>打开 <code>build/zephyr/.config</code>，搜你的外设对应的 <code>CONFIG_</code>：</p>
+<ul>
+  <li>UART → <code>CONFIG_SERIAL</code>、控制台 → <code>CONFIG_UART_CONSOLE</code></li>
+  <li>I2C → <code>CONFIG_I2C</code>；SPI → <code>CONFIG_SPI</code></li>
+  <li>外接芯片驱动 → <code>CONFIG_TMP112</code> 之类的芯片名</li>
+</ul>
+<p>没有？去 <code>prj.conf</code> 或板 <code>_defconfig</code> 加上，重新构建（或用 <code>west build -t menuconfig</code> 图形界面勾选）。</p>
+
+<h3>第 ③ 步：看运行时 —— 设备真的初始化了吗</h3>
+<p>驱动 init 失败时，节点 status 再 okay 也没用。两个检查：</p>
+<ul>
+  <li><strong>boot 日志</strong>：串口输出里搜驱动名 / 设备路径，<code>LOG_ERR</code> 说明 init 失败（开启 <code>CONFIG_LOG=y</code> + 对应驱动日志等级）。</li>
+  <li><strong>代码检查</strong>：应用里用 <code>device_is_ready()</code> 判断——返回 false 大概率是驱动 init 失败，官方建议「开启日志或调试驱动代码」（<a href="https://docs.zephyrproject.org/latest/build/dts/howtos.html">HOWTO</a>）。</li>
+</ul>
+<p>（开了 shell 的话，<code>devices</code> 命令也能列出已注册设备——没列出的就是没初始化。）</p>
+
+<h3>第 ④ 步：看 devicetree_generated.h —— binding 的产物在不在</h3>
+<p><code>build/zephyr/include/generated/zephyr/devicetree_generated.h</code> 开头有一段<strong>块注释列出全部节点路径</strong>（HOWTO 建议从这里开始找 binding）。搜你的节点/宏，能确认：binding 匹配成功、属性被翻译成了宏。这一步通常是前几步的「验尸」——前三步都查不出时再来。</p>
+
+<h2>3 · 症状 → 原因 决策表</h2>
+<p>把七课所有已知故障汇总成一张表，背下来排错时直接对号入座：</p>
+<table>
+  <thead><tr><th>症状</th><th>流水线段</th><th>最可能原因</th><th>查哪（课）</th></tr></thead>
+  <tbody>
+    <tr><td><code>undefined label 'xxx'</code></td><td>① 合并期</td><td>标签拼写错 / 不存在</td><td>SoC dtsi、pinctrl dtsi（5 课）</td></tr>
+    <tr><td><code>no matching binding</code> / required 缺失报错</td><td>② 校验期</td><td>compatible 拼错 / YAML 没放对目录 / 少写必填属性</td><td>dts/bindings（6 课）</td></tr>
+    <tr><td>编译通过，串口完全没输出</td><td>③ 运行期</td><td>chosen 没指它 / <code>CONFIG_UART_CONSOLE</code> 没开 / 引脚被抢</td><td>zephyr.dts + .config（3、4 课）</td></tr>
+    <tr><td>节点 okay，但外设不工作</td><td>③ 运行期</td><td><code>CONFIG_xxx</code> 没开 / 驱动 init 失败</td><td>.config + boot 日志</td></tr>
+    <tr><td>引脚功能不对（如 LED 与串口同脚）</td><td>③ 运行期</td><td>pinctrl 冲突：一个引脚被两个功能抢</td><td>zephyr.dts 交叉核对（4 课）</td></tr>
+    <tr><td>overlay 改了但没生效</td><td>① 合并期</td><td>文件没放对位置 / 构建缓存</td><td>zephyr.dts 对比（5 课）</td></tr>
+  </tbody>
+</table>
+
+<h2>4 · 实战走查：一个完整的排错故事</h2>
+<p>场景：你加了个 USART2 上位机口，<code>west build</code> 通过、烧录成功，但上位机收不到任何字节。</p>
+
+<h3>走查过程（严格按四步法）</h3>
+<pre><code>① 打开 build/zephyr/zephyr.dts，搜 "usart2"：
+   usart2: serial@40004400 { ... status = "disabled"; };   ← 抓到了！
+   节点还在，但 status 还是 disabled——overlay 没生效？</code></pre>
+<p>检查 overlay 文件名/位置：<code>boards/&lt;board&gt;.overlay</code> 要放在应用配置目录的 <code>boards/</code> 子目录，名字要和板名完全一致（第 5 课）。改对后重新构建，再看 zephyr.dts：</p>
+<pre><code>①（第二次）搜 "usart2"：
+   status = "okay";  pinctrl-0 = &lt;&amp;usart2_tx_pa2 &amp;usart2_rx_pa3&gt;;   ← 好了
+② 打开 .config 搜 UART：
+   CONFIG_SERIAL=y  CONFIG_UART_CONSOLE=y                          ← 都在
+③ 上位机还是没数据？
+   用示波器/万用表量 PA2：有波形 → 硬件接线或上位机配置问题；
+   没波形 → 回到 zephyr.dts，交叉核对 PA2 是否被别的节点引用……   ← 第 4 课冲突检查</code></pre>
+<p>注意第 ① 步「<strong>status 还是 disabled</strong>」的抓法——这是 zephyr.dts 最值钱的地方：<strong>合并后一切现形</strong>。overlay 写错、被别的文件覆盖、节点名拼错，在这里全都看得见。</p>
+
+<div class="note"><strong>顺带复习</strong>：为什么「编译通过」不代表「外设会用」？因为 <code>status = "disabled"</code> 的节点根本不分配 struct device（第 2 课 + 本课第 ① 步）——语法全对、编译全过，但驱动永远不会碰它。</div>
+
+<h2>5 · 课程总地图：七课连起来看</h2>
+<p>把你学到的全部放进一张图（对照使命的四条成功标准）：</p>
+<table>
+  <thead><tr><th>使命标准</th><th>对应课程</th><th>关键产物/技能</th></tr></thead>
+  <tbody>
+    <tr><td>读懂板级 .dts</td><td>第 1、2、3 课</td><td>五段读法 + 节点语法 + zephyr.dts</td></tr>
+    <tr><td>区分 DT 与 Kconfig</td><td>第 1 课（贯穿全部）</td><td>硬件说明书 vs 软件开关</td></tr>
+    <tr><td>写 .dts/.overlay 加外设</td><td>第 4、5、6 课</td><td>查引脚三步法 + overlay + binding 四件套</td></tr>
+    <tr><td>外设没起来会排错</td><td>第 7 课（本课）</td><td>四步法 + 决策表</td></tr>
+  </tbody>
+</table>
+<blockquote>课程主线到此完成。剩下的「驱动 C 代码怎么读 DT 宏」「怎么把驱动写出来」——按使命约定，另开课。</blockquote>
+
+<h2>6 · 轻量动手（造 bug 再排掉）</h2>
+<p>排错技能只能靠「亲手犯一次错」来练。挑你的工程做一轮：</p>
+<ol>
+  <li>在 overlay 里故意把 <code>&amp;usart2</code> 改成不存在的标签 → 构建，记录报错 → 修复。</li>
+  <li>把 overlay 里的 <code>status = "okay"</code> 删掉 → 构建（应该能过）→ 烧录观察外设没反应 → 用第 ① 步在 zephyr.dts 里抓到 <code>disabled</code> → 修复。</li>
+  <li>在 prj.conf 里注释掉某个 <code>CONFIG_xxx</code> → 构建、烧录、观察 → 用第 ② 步在 .config 里确认 → 修复。</li>
+  <li>（奖励关）制造一个「引脚冲突」：两个外设引同一组 pinctrl 标签 → 构建（能过！）→ 运行时观察谁赢 → 用第 ③ 步的交叉核对发现 → 修复。</li>
+</ol>
+<p>每轮记录「症状 → 查了什么 → 结论」，你会形成自己的排错手感。</p>
+
+<h2>7 · 本课主读物（Primary source）</h2>
+<p>请读官方 HOWTO 的前几节（都是短段）：</p>
+<ul>
+  <li><a href="https://docs.zephyrproject.org/latest/build/dts/howtos.html"><strong>Devicetree HOWTOs</strong></a> —— 重点看「Get your devicetree and generated header」小节：如何拿 zephyr.dts / devicetree_generated.h，以及从生成头文件的节点列表找 binding。</li>
+</ul>
+
+<h2>8 · 小测验（提取练习）</h2>
+<div class="quiz">
+  <div class="question" data-correct="0">
+    <p class="qnum">QUESTION 1 / 4</p>
+    <p class="qtext">编译报错 undefined label，属于流水线哪一段？</p>
+    <div class="choices">
+      <button class="choice">合并期</button>
+      <button class="choice">校验期</button>
+      <button class="choice">运行期</button>
+      <button class="choice">烧录期</button>
+    </div>
+    <p class="feedback">对：标签引用在合并期被校验，属于第 ① 段——语法层的问题都在构建期暴露。</p>
+  </div>
+
+  <div class="question" data-correct="2">
+    <p class="qnum">QUESTION 2 / 4</p>
+    <p class="qtext">节点 status 是 "disabled" 时，Zephyr 会怎样？</p>
+    <div class="choices">
+      <button class="choice">照常分配设备，只是不工作</button>
+      <button class="choice">构建直接报错</button>
+      <button class="choice">不分配 struct device，驱动不初始化</button>
+      <button class="choice">自动改成 "okay"</button>
+    </div>
+    <p class="feedback">对：disabled 节点不会实例化设备，驱动永远不会初始化——所以 zephyr.dts 里查 status 是第一件事。</p>
+  </div>
+
+  <div class="question" data-correct="1">
+    <p class="qnum">QUESTION 3 / 4</p>
+    <p class="qtext">编译通过、外设不工作，第一步应该查什么？</p>
+    <div class="choices">
+      <button class="choice">换一个外设芯片</button>
+      <button class="choice">zephyr.dts 里的节点状态与引脚</button>
+      <button class="choice">重装工具链</button>
+      <button class="choice">改编译优化等级</button>
+    </div>
+    <p class="feedback">对：先看合并后的树——节点在不在、是否 okay、pinctrl 对不对，再顺次查 Kconfig 与运行时日志。</p>
+  </div>
+
+  <div class="question" data-correct="3">
+    <p class="qnum">QUESTION 4 / 4</p>
+    <p class="qtext">device_is_ready() 返回 false，最可能说明什么？</p>
+    <div class="choices">
+      <button class="choice">节点 status 还没写</button>
+      <button class="choice">compatible 拼错了</button>
+      <button class="choice">引脚被占用了</button>
+      <button class="choice">驱动初始化失败</button>
+    </div>
+    <p class="feedback">对：设备存在但未 ready，通常意味着驱动 init 函数失败，官方建议开启日志看 init 报错。</p>
+  </div>
+
+  <button class="reset" type="button">重做本课测验</button>
+</div>
+
+<h2>9 · 下一课预告</h2>
+<p>主线完成。下一步有两条路可选（告诉我你选哪条）：<strong>A. 综合实战课</strong>——把你的外设清单（USART1/2、I2C1、SPI1、LED）一次配齐并逐个排错；<strong>B. 驱动侧入门</strong>——看 C 代码怎么用 DT_* 宏读节点，把「bindings ↔ 驱动」闭环的 C 侧补上。有疑问随时问我。</p>
+
+<footer>
+  <p>Devicetree 教学工作区 · <a href="0006-bindings-compatible的锁芯.html">第 6 课</a> · <a href="../reference/07-排错速查地图.html">参考 07</a> · <a href="../RESOURCES.md">RESOURCES</a></p>
+</footer>
+
+</body>
+</html>

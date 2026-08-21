@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 3 课 · 依赖与可见性：depends on</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0003 · Kconfig 教学工作区</p>
+  <h1>依赖与可见性：depends on</h1>
+  <p class="sub">上一课留了悬念的 <code>depends on</code>，现在讲透。它是 Kconfig 防止"非法配置"的核心机制，也是排查"选项为什么灰了/不见了"的关键。</p>
+  <p class="meta">预计 20 分钟 · 无需终端 · 上一课：<a href="0002-符号与类型.html">符号与类型</a> · 速查：<a href="../reference/03-依赖与可见性速查.html">依赖与可见性速查</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：你能解释"我明明在 prj.conf 里写了 CONFIG_X=y，为什么没生效"的三大原因之一——依赖不满足；并能读懂任何依赖表达式（与、或、非、比较）。</div>
+
+<h2>1 · 为什么需要 depends on</h2>
+<p>想想看：<code>FPU</code>（浮点支持）这个选项，在一颗<strong>根本没有浮点单元</strong>的 CPU 上，允许用户打开它有意义吗？没有——开了也没硬件，还可能编译出跑不了的代码。Kconfig 的答案是：给选项加上<strong>前提条件</strong>。</p>
+<pre><code>config FPU
+    bool "Support floating point operations"
+    depends on HAS_FPU     <span class="cmt"># 前提：这颗 CPU 有浮点单元</span></code></pre>
+<p><code>depends on</code> 声明：这个符号<strong>只有在条件成立时才存在</strong>。它做两件事：</p>
+<ul>
+  <li><strong>管显示</strong>：条件不满足时，符号在 menuconfig 里<strong>隐藏</strong>（或灰掉），界面只给你看当前硬件/配置下真正有意义的选项。</li>
+  <li><strong>管合法性</strong>：条件不满足时，这个配置根本<strong>不能成立</strong>——你在 prj.conf 里给它赋值也会被忽略，并收到一条警告。</li>
+</ul>
+<p>权威依据：<a href="https://www.kernel.org/doc/html/latest/kbuild/kconfig-language.html">kconfig-language</a> 说得很直白——"Every entry has its own dependencies. These dependencies are used to determine the visibility of an entry."（每个条目有自己的依赖，这些依赖决定条目的可见性。）</p>
+
+<h2>2 · 依赖表达式：与、或、非、比较</h2>
+<p>依赖不只是一个符号名，而是一个完整的<strong>表达式</strong>。你会用到的就五种：</p>
+<pre><code>depends on GPIO                <span class="cmt"># 单个符号：GPIO 为 y</span>
+depends on A &amp;&amp; B              <span class="cmt"># 与：两个都要 y</span>
+depends on A || B              <span class="cmt"># 或：至少一个为 y</span>
+depends on !A                  <span class="cmt"># 非：A 为 n</span>
+depends on (A || B) &amp;&amp; C       <span class="cmt"># 括号：先算括号里</span></code></pre>
+<p>对 <code>int</code> / <code>hex</code> 符号还能做数值比较（注意：普通 <code>bool</code> 只有 y/n，不能用 <code>&gt;</code> 比较）：</p>
+<pre><code>depends on MY_BUFFER_SIZE &gt; 100    <span class="cmt"># 缓冲区大于 100 才可见</span></code></pre>
+<p>优先级从高到低：<code>!</code> → 比较 → <code>&amp;&amp;</code> → <code>||</code>。写复杂条件时<strong>多用括号</strong>，可读性好也不容易错。</p>
+
+<div class="note"><strong>对照 C 语言</strong>：这套表达式和 C 里 <code>if (A &amp;&amp; B || !C)</code> 几乎一模一样——你已经会了，只是把 <code>if</code> 换成 <code>depends on</code> 而已。</div>
+
+<h2>3 · 可见性的完整判定：两个条件缺一不可</h2>
+<p>把第 2 课和本课接上。一个符号要在 menuconfig 里<strong>可见</strong>、能被你在 prj.conf 里<strong>设置</strong>，需要<strong>同时</strong>满足两个条件：</p>
+<div class="pipeline">
+  <div class="pipe-stage">
+    <div class="st">① 有 prompt</div>
+    <div class="io">类型后有 "提示文本"</div>
+    <div class="tool">第 2 课</div>
+  </div>
+  <div class="pipe-arrow">&amp;&amp;</div>
+  <div class="pipe-stage">
+    <div class="st">② 依赖满足</div>
+    <div class="io">depends on 为真</div>
+    <div class="tool">本课</div>
+  </div>
+  <div class="pipe-arrow">=</div>
+  <div class="pipe-stage">
+    <div class="st">可见 + 可设置</div>
+    <div class="io">menuconfig 显示、赋值有效</div>
+    <div class="tool">缺一不可</div>
+  </div>
+</div>
+
+<table>
+  <thead>
+    <tr><th>有 prompt？</th><th>依赖满足？</th><th>结果</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>✓</td><td>✓</td><td>可见、可设置</td></tr>
+    <tr><td>✓</td><td>✗</td><td><strong>隐藏</strong>；赋值无效 + 警告</td></tr>
+    <tr><td>✗</td><td>—</td><td>不可见符号，永远不可设置（第 2 课）</td></tr>
+  </tbody>
+</table>
+
+<div class="warn"><strong>为什么"写了却没生效"的排查要按顺序</strong>：第 1 步查符号存不存在，第 2 步查可不可见（prompt），第 3 步才是查依赖。三者任一不满足，prj.conf 里的赋值都会被忽略。现在你手里有完整的三个原因了。</div>
+
+<h2>4 · 依赖的继承：if 和 menu 把依赖"传染"给子孙</h2>
+<p>写配置时你不会给每个符号单独写一遍重复的 <code>depends on GPIO</code>——Kconfig 提供了两种<strong>结构块</strong>，把公共依赖一次加上：</p>
+<pre><code><span class="cmt"># if ... endif：块内每个符号都自动获得 depends on GPIO</span>
+if GPIO
+config MY_LED
+    bool "My LED"
+config MY_SENSOR
+    bool "My sensor"
+endif</code></pre>
+<p>这等价于给 <code>MY_LED</code> 和 <code>MY_SENSOR</code> 各写一行 <code>depends on GPIO</code>。<code>menu ... endmenu</code> 同理——菜单上挂一个依赖，整组条目都继承：</p>
+<pre><code>menu "My features"
+    depends on MY_DRIVER
+config MY_FEATURE_A
+    bool "Feature A"
+endmenu</code></pre>
+<p>这就是<strong>依赖的传播（继承）</strong>：子条目的最终依赖 = 自己写的 <code>depends on</code> <strong>与上</strong> 所有外层结构块给它的依赖。</p>
+
+<div class="note"><strong>常见误解（Zephyr 官方点过名）</strong>：别以为 <code>if DEP</code> 包围 <code>source "Kconfig.other"</code> 能"条件包含"那个文件。Kconfig <strong>没有条件包含</strong>——<code>if</code> 对 <code>source</code> 没有特殊含义，它只是让被包含文件里的符号继承 <code>DEP</code> 依赖。出处：<a href="https://docs.zephyrproject.org/latest/build/kconfig/tips.html">Kconfig Tips · (Lack of) conditional includes</a>。</div>
+
+<h3>父子结构：为什么 menuconfig 里有的选项缩进在别的下面</h3>
+<p>如果符号 B 依赖符号 A，而且定义在 A 之后，menuconfig 里 B 就会<strong>缩进显示在 A 下面</strong>，像树形菜单：</p>
+<pre><code>[*] GPIO support                  <span class="cmt">← 父项 GPIO（menuconfig 里是父）</span>
+    [*] My LED                    <span class="cmt">← 子项，依赖 GPIO</span>
+    [ ] My sensor                 <span class="cmt">← 子项，依赖 GPIO</span></code></pre>
+<p>父项关掉，子项全部隐藏——这是"依赖决定可见性"在界面上的直接体现。</p>
+
+<h2>5 · 动手（轻量）：查一个真实符号的依赖</h2>
+<p>回到官方 <a href="https://docs.zephyrproject.org/latest/kconfig.html">Kconfig 搜索页</a>，查 <code>CONFIG_GPIO</code>：</p>
+<ul>
+  <li>它有没有 <code>depends on</code>？（很多驱动符号在 devicetree 里有对应节点时会被自动拉起，属于第 4 课 <code>select</code> 的范畴，先留意即可）</li>
+  <li>再查一个你 prj.conf 里用过的符号，看看它的依赖是什么、满不满足。</li>
+</ul>
+<p>如果本机有 Zephyr 源码，用 <code>git grep "depends on GPIO"</code>（在 zephyr 目录下）看看真实工程里依赖长什么样。</p>
+
+<h2>6 · 精读推荐（本课的原始资料）</h2>
+<ul>
+  <li><strong>必读</strong>：<a href="https://www.kernel.org/doc/html/latest/kbuild/kconfig-language.html">kconfig-language</a> 的 <strong>"Menu dependencies"</strong> 一节——表达式的完整语法和语义，本课第 2 节的原出处。同一个文档的 "Menu structure" 讲父子/继承。</li>
+  <li><strong>Zephyr 视角</strong>：<a href="https://docs.zephyrproject.org/latest/build/kconfig/tips.html">Kconfig Tips</a> 的 <strong>"(Lack of) conditional includes"</strong> 一节——讲 <code>if</code> 的常见误解，值得提前避开。</li>
+  <li><strong>对照</strong>：<a href="https://docs.zephyrproject.org/latest/build/kconfig/setting.html">Setting Kconfig values</a> 里 "Assignments ... only respected if dependencies satisfied"（依赖不满足时赋值的警告行为）。</li>
+</ul>
+
+<h2>7 · 小测验（凭记忆回答，再点选项看反馈）</h2>
+<div class="quiz">
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q1</p>
+    <p class="qtext">depends on 的条件不满足时，会发生什么？</p>
+    <div class="choices">
+      <button class="choice">A. 符号仍可见，只是不能设置</button>
+      <button class="choice">B. 符号隐藏，prj.conf 赋值无效</button>
+      <button class="choice">C. 符号保持默认值 y 不变</button>
+      <button class="choice">D. 构建直接报错并停止</button>
+    </div>
+    <p class="feedback">B。条件不满足 → 不可见、不产生配置输出、赋值被忽略（附带警告）。这就是"写了没生效"的原因之一。</p>
+  </div>
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q2</p>
+    <p class="qtext">depends on A &amp;&amp; B 的含义是？</p>
+    <div class="choices">
+      <button class="choice">A. A 或 B 满足其一即可</button>
+      <button class="choice">B. A 和 B 都满足才成立</button>
+      <button class="choice">C. A 满足但 B 不满足时成立</button>
+      <button class="choice">D. 这是非法表达式，语法错误</button>
+    </div>
+    <p class="feedback">B。<code>&amp;&amp;</code> 是逻辑与，两者都要为 y。<code>||</code> 才是"或"。</p>
+  </div>
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q3</p>
+    <p class="qtext">if FOO ... endif 块里的符号会发生什么？</p>
+    <div class="choices">
+      <button class="choice">A. 只有 FOO 为 y 时文件才被读取</button>
+      <button class="choice">B. 块内符号都额外获得 depends on FOO</button>
+      <button class="choice">C. FOO 会自动变成可见符号</button>
+      <button class="choice">D. 对符号没有任何影响</button>
+    </div>
+    <p class="feedback">B。if 把依赖"传染"给块内每个符号，等价于各自写 depends on FOO。它不是条件包含。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q4</p>
+    <p class="qtext">符号要在 menuconfig 里可见，需同时满足？</p>
+    <div class="choices">
+      <button class="choice">A. 有 prompt 且依赖满足</button>
+      <button class="choice">B. 只要类型是 bool 即可</button>
+      <button class="choice">C. 只要写了 default 即可</button>
+      <button class="choice">D. 必须被别的符号 select</button>
+    </div>
+    <p class="feedback">A。可见 = 有 prompt（第 2 课）且依赖满足（本课），两个条件缺一不可。</p>
+  </div>
+
+  <button class="reset">重做本测验</button>
+</div>
+
+<h2>8 · 下一步</h2>
+<p>你已经会看"正向依赖"（depends on：我依赖谁）。但配置里还有一股<strong>反向</strong>的力量：<code>select</code>（我选中时顺便把别人拉起来）、<code>imply</code>（我建议别人开）、<code>choice</code>（一组里只能选一个）。它们正是 Zephyr 源码里最常见的"自动配置"来源。下一课：<strong>反向的力量：select / imply / choice</strong>。</p>
+
+<div class="note"><strong>有不明白的地方？随时问我</strong>——我是你的老师。<code>depends on</code> 的表达式、继承、可见性判定，任何一点没讲透都可以让我换个角度再讲。下一课开始前，建议到 Kconfig 搜索页看看你工程用到的符号依赖是否满足。</div>
+
+<footer>Kconfig 教学工作区 · 第 3 课 · 配套参考：<a href="../reference/03-依赖与可见性速查.html">依赖与可见性速查</a> · 数据来源：<a href="https://www.kernel.org/doc/html/latest/kbuild/kconfig-language.html">kconfig-language</a>、<a href="https://docs.zephyrproject.org/latest/build/kconfig/tips.html">Kconfig Tips</a></footer>
+
+</body>
+</html>

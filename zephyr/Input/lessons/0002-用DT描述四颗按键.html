@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 2 课 · 用 DT 描述四颗按键</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0002 · Input 教学工作区</p>
+  <h1>用 DT 描述四颗按键</h1>
+  <p class="sub">把你板上的 key0–key3 写成 <code>gpio-keys</code> 说明书：引脚、有效电平、<code>zephyr,code</code>、aliases。原理与贴进板级 dts 同步完成。</p>
+  <p class="meta">预计 55–70 分钟 · 需编辑板级 dts · 已同步 <a href="../reference/02-板级IO与gpio-keys速查.html">板级 I/O 速查</a>（含 binding 默认值）</p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：在 <code>my_stm32f407zg.dts</code> 里拥有一组完整的 <code>gpio-keys</code>（四键 + 键码 + <code>sw0</code>–<code>sw3</code> aliases）；构建后能在合并树 <code>zephyr.dts</code> 里核对节点。下一课再开 <code>CONFIG_INPUT</code> 用回调打日志。</div>
+
+<h2>1 · 综合硬件地图（本课切哪一块）</h2>
+<p>你给出的板级资源，我们按「输入主线 / 已有输出 / 延后」切开：</p>
+
+<table>
+  <thead>
+    <tr><th>硬件</th><th>引脚</th><th>本课</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>key0 / key1 / key2 / key3</td><td>PE4 / PE3 / PE2 / PA0</td><td><strong>主线：写成 gpio-keys</strong></td></tr>
+    <tr><td>led0 / led1</td><td>PF9 / PF10</td><td>已有；后面按键点灯复用</td></tr>
+    <tr><td>buzzer</td><td>PF8</td><td>输出外设，不进 Input</td></tr>
+    <tr><td>电容触摸</td><td>PA5</td><td>延后；同一事件总线的「另一前端」</td></tr>
+  </tbody>
+</table>
+
+<p>完整契约表：<a href="../reference/02-板级IO与gpio-keys速查.html">参考 02</a>。相近官方板 <code>black_f407zg_pro</code> 也是 F407ZG、LED 同在 PF9/PF10，可对照写法（按键脚不同：它是 PB9/PB8/PA0）。</p>
+
+<h2>2 · 原理：gpio-keys 是什么</h2>
+<p>官方 binding（<a href="https://docs.zephyrproject.org/latest/build/dts/api/bindings/input/gpio-keys.html">gpio-keys</a>）说得很短：一组接到 GPIO 的按键；父节点 <code>compatible = "gpio-keys"</code>；每个子节点定义一颗键，并给出要发射的键码。</p>
+
+<blockquote>
+  对照你已会的 <code>gpio-leds</code>：都是「父节点声明组类型 + 子节点描述每一颗」。LED 子节点要 <code>gpios</code>；按键子节点要 <code>gpios</code> <strong>再加</strong> <code>zephyr,code</code>——因为按键要变成 <code>input_event.code</code> 往上抛。
+</blockquote>
+
+<div class="pipeline">
+  <div class="pipe-stage">
+    <div class="st">父节点</div>
+    <div class="io">compatible = "gpio-keys"</div>
+    <div class="tool">匹配 input_gpio_keys 驱动</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">子节点 × N</div>
+    <div class="io">gpios + zephyr,code</div>
+    <div class="tool">一颗物理键一份契约</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">驱动</div>
+    <div class="io">中断消抖（默认）或轮询</div>
+    <div class="tool">input_report_key(code, 0|1)</div>
+  </div>
+</div>
+
+<h2>3 · 原理：父节点属性怎么读（默认值与易混点）</h2>
+<p>本机 binding：<code>zephyr/dts/bindings/input/gpio-keys.yaml</code>；驱动：<code>zephyr/drivers/input/input_gpio_keys.c</code>。写板级节点时，下面几条比「抄示例」更重要。</p>
+
+<h3>3.1 <code>polling-mode</code>：不写 = 中断模式</h3>
+<p>类型是 <code>boolean</code>，binding <strong>没有</strong>写 <code>default:</code>。Zephyr 约定：布尔属性<strong>出现即为 true，不出现即为 false</strong>。</p>
+<table>
+  <thead>
+    <tr><th>DTS 写法</th><th><code>polling_mode</code></th><th>驱动行为</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>不写</td><td><code>false</code></td><td>GPIO 边沿中断 + 延时后再读脚（默认、推荐）</td></tr>
+    <tr><td>写 <code>polling-mode;</code></td><td><code>true</code></td><td>按间隔轮询所有键，不配中断</td></tr>
+  </tbody>
+</table>
+<p>你的四键先<strong>不要写</strong> <code>polling-mode</code>，走中断即可。</p>
+
+<h3>3.2 <code>debounce-interval-ms</code>：两种模式都会用</h3>
+<p>默认 <strong>30</strong>。易错点：以为「只有 polling 才用得到」——不对。</p>
+<table>
+  <thead>
+    <tr><th>模式</th><th>这个值的含义</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>中断（默认）</td><td>边沿中断触发后，延时这么久再读脚 → <strong>消抖等待</strong></td></tr>
+    <tr><td>轮询</td><td>每隔这么久扫一遍全部键 → <strong>轮询周期</strong>（顺带当消抖间隔）</td></tr>
+  </tbody>
+</table>
+<p>驱动里两处都是 <code>k_work_reschedule(..., K_MSEC(cfg-&gt;debounce_interval_ms))</code>，只是触发时机不同。</p>
+
+<h3>3.3 一颗键中断、一颗键轮询？——拆成两组父节点</h3>
+<p><code>polling-mode</code> 挂在<strong>父节点</strong>上，该组下所有子键共用一种模式；<strong>不能</strong>在单个子节点上混用。</p>
+<p>若真要混用：写两个 <code>compatible = "gpio-keys"</code> 节点——一组不写 <code>polling-mode</code>，一组写上。两边子节点都要有 <code>zephyr,code</code>；应用侧仍靠 code 区分，不关心来自哪个父节点。</p>
+<pre><code>buttons_irq {
+    compatible = "gpio-keys";
+    <span class="cmt">/* 不写 polling-mode → 中断 */</span>
+    key0: key_0 { ... };
+};
+
+buttons_poll {
+    compatible = "gpio-keys";
+    polling-mode;
+    debounce-interval-ms = &lt;50&gt;;
+    key3: key_3 { ... };
+};</code></pre>
+<p>本课四键保持<strong>一组 + 中断</strong>即可；混用记在脑子里，板级不必拆。</p>
+
+<h2>4 · 原理：ACTIVE_LOW / ACTIVE_HIGH 为什么重要</h2>
+<p>你的四键有效电平<strong>不一致</strong>：</p>
+<ul>
+  <li>key0–key2：低电平有效 → <code>GPIO_ACTIVE_LOW</code></li>
+  <li>key3（PA0）：高电平有效 → <code>GPIO_ACTIVE_HIGH</code></li>
+</ul>
+<p>GPIO 驱动按「逻辑有效」解读引脚：标志写对后，无论电气上是拉低还是拉高算按下，上报的 <code>value</code> 都是「按下=1 / 松开=0」。应用就不用为每颗键记相反的电平逻辑。</p>
+
+<div class="warn"><strong>易错</strong>：把 PA0 也写成 <code>GPIO_ACTIVE_LOW</code>。板子上 WK_UP 类按键常是高有效；写错会导致「没按时像按下」或永远收不到 pressed。以你确认的「高电平有效」为准。</div>
+
+<p>片内外拉：很多 F407 板键脚已有外部上下拉，官方相近板常只写 <code>GPIO_ACTIVE_*</code>、不加 <code>GPIO_PULL_*</code>。若你实测浮空误触发，再按原理图加 <code>GPIO_PULL_UP</code>（低有效）或 <code>GPIO_PULL_DOWN</code>（高有效）。</p>
+
+<h2>5 · 原理：zephyr,code 是应用看到的名字</h2>
+<p>子节点里的 <code>zephyr,code = &lt;INPUT_KEY_n&gt;</code> 来自 <code>input-event-codes.h</code>（需在 dts 顶部 <code>#include</code>）。驱动把这个整数填进 <code>input_event.code</code>。</p>
+
+<div class="warn"><strong>缺属性会怎样？</strong> binding 里 <code>zephyr,code</code> <em>没有</em>标 <code>required: true</code>，但启用 <code>input_gpio_keys</code> 时驱动有 <code>BUILD_ASSERT(DT_NODE_HAS_PROP(..., zephyr_code))</code>——<strong>编译期直接失败</strong>，不会默默用 0。只有「只拿 <code>gpios</code> 做别名、不启用该 Input 驱动」的旧式路径才可能不写；本课走 Input，必须写。</div>
+
+<p>本课约定（综合示例词典）：</p>
+<table>
+  <thead>
+    <tr><th>物理键</th><th>zephyr,code</th><th>回调里 evt-&gt;code（十进制）</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>key0 PE4</td><td><code>INPUT_KEY_0</code></td><td>11</td></tr>
+    <tr><td>key1 PE3</td><td><code>INPUT_KEY_1</code></td><td>2</td></tr>
+    <tr><td>key2 PE2</td><td><code>INPUT_KEY_2</code></td><td>3</td></tr>
+    <tr><td>key3 PA0</td><td><code>INPUT_KEY_3</code></td><td>4</td></tr>
+  </tbody>
+</table>
+<p>数字看起来「不连续」是正常的——这些码沿用 Linux 输入事件码表，不是 0,1,2,3 顺序编号。打日志时打印 <code>code</code> 即可；也可用宏名在心里对照。</p>
+
+<div class="note"><strong>和 aliases 的关系</strong>：alias（如 <code>key0 = &amp;key0</code> 或官方板常用的 <code>sw0</code>）方便 <code>DT_ALIAS(...)</code> 找节点；<strong>Input 回调默认靠的是 code，不是 alias</strong>。两者都建议写上：alias 服务 DT 查找，code 服务事件语义。</div>
+
+<h2>6 · 原理：binding 里的 <code>include</code> 是什么</h2>
+<p><code>gpio-keys.yaml</code> 顶部有 <code>include: base.yaml</code>，子节点 <code>child-binding</code> 里有 <code>include: wuc-device.yaml</code>。含义：把别的 YAML 里已定义的属性<strong>合并进来</strong>，避免每个驱动重复写通用字段。edtlib 在 <code>dts/bindings/</code> 下按文件名查找，不必写子目录。</p>
+<table>
+  <thead>
+    <tr><th>写法</th><th>实际文件</th><th>给谁用</th><th>带来什么</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>include: base.yaml</code></td><td><code>dts/bindings/base/base.yaml</code></td><td>父节点</td><td><code>status</code>、<code>compatible</code> 等通用设备属性（还会再拉入 <code>pm.yaml</code>）</td></tr>
+    <tr><td><code>include: wuc-device.yaml</code></td><td><code>dts/bindings/wuc/wuc-device.yaml</code></td><td>每个按键子节点</td><td>可选 <code>wakeup-ctrls</code>（挂到 wake-up controller）；多数板子不写</td></tr>
+  </tbody>
+</table>
+<p>对照 Devicetree 课里「compatible 是钥匙、binding 是锁芯」：这里是锁芯之间的<strong>复用</strong>——你在板级 dts 里写的 <code>status = "okay"</code>，其实来自 <code>base.yaml</code>，不是 <code>gpio-keys.yaml</code> 自己重复定义的。</p>
+
+<h2>7 · 实操：改你的板级 dts</h2>
+<p>打开：</p>
+<p><code>D:\Zephyr\myapps\boards\my\my_stm32f407zg\my_stm32f407zg.dts</code></p>
+
+<h3>7.1 增加头文件</h3>
+<p>在现有 <code>#include</code> 之后加一行（与官方 gpio-keys 示例一致）：</p>
+<pre><code>#include &lt;zephyr/dt-bindings/input/input-event-codes.h&gt;</code></pre>
+
+<h3>7.2 在根节点写入 gpio_keys</h3>
+<p>与 <code>leds { ... }</code> 同级，粘贴：</p>
+<pre><code>gpio_keys {
+    compatible = "gpio-keys";
+    debounce-interval-ms = &lt;30&gt;;
+
+    key0: key_0 {
+        label = "Key 0";
+        gpios = &lt;&amp;gpioe 4 GPIO_ACTIVE_LOW&gt;;
+        zephyr,code = &lt;INPUT_KEY_0&gt;;
+    };
+
+    key1: key_1 {
+        label = "Key 1";
+        gpios = &lt;&amp;gpioe 3 GPIO_ACTIVE_LOW&gt;;
+        zephyr,code = &lt;INPUT_KEY_1&gt;;
+    };
+
+    key2: key_2 {
+        label = "Key 2";
+        gpios = &lt;&amp;gpioe 2 GPIO_ACTIVE_LOW&gt;;
+        zephyr,code = &lt;INPUT_KEY_2&gt;;
+    };
+
+    key3: key_3 {
+        label = "Key 3 / WK_UP";
+        gpios = &lt;&amp;gpioa 0 GPIO_ACTIVE_HIGH&gt;;
+        zephyr,code = &lt;INPUT_KEY_3&gt;;
+    };
+};</code></pre>
+
+<h3>7.3 扩展 aliases</h3>
+<p>你现有：</p>
+<pre><code>aliases {
+    led0 = &amp;green_led;
+    led1 = &amp;red_led;
+};</code></pre>
+<p>改成：</p>
+<pre><code>aliases {
+    led0 = &amp;green_led;
+    led1 = &amp;red_led;
+    sw0 = &amp;key0;
+    sw1 = &amp;key1;
+    sw2 = &amp;key2;
+    sw3 = &amp;key3;
+};</code></pre>
+
+<div class="tip"><strong>改完后的根节点结构应类似</strong>：<code>chosen</code> → <code>leds</code> → <code>gpio_keys</code> → <code>aliases</code>。完整可复制版见 <a href="../reference/02-板级IO与gpio-keys速查.html">参考 02</a>。</div>
+
+<h3>7.4 构建并核对合并树</h3>
+<p>用你平时的板名构建任意已能通过的应用（例如 hello），例如：</p>
+<pre><code>west build -b my_stm32f407zg D:\Zephyr\myapps\my_hello_app -p always</code></pre>
+<p>（若板名/路径与你本机不一致，换成你惯用的命令；关键是生成 <code>build/zephyr/zephyr.dts</code>。）</p>
+<p>打开合并后的 <code>zephyr.dts</code>，搜索 <code>gpio-keys</code>，确认：</p>
+<ol>
+  <li>四个子节点都在，且 <code>gpios</code> 分别为 gpioe 4/3/2、gpioa 0；</li>
+  <li>key3 带 <code>GPIO_ACTIVE_HIGH</code>，其余为 <code>GPIO_ACTIVE_LOW</code>；</li>
+  <li>各有 <code>zephyr,code</code>；</li>
+  <li>aliases 里有 <code>sw0</code>–<code>sw3</code>。</li>
+</ol>
+
+<div class="warn"><strong>若构建报 zephyr,code / input-event-codes</strong>：多半忘了 <code>#include</code> 那行头文件。若报找不到 <code>gpioe</code>：STM32F407 的 SoC dtsi 应已提供，检查是否仍 <code>#include</code> 了 <code>stm32f407Xg.dtsi</code>。</div>
+
+<h2>8 · 实操对照：官方相近板怎么写</h2>
+<p>打开本机：</p>
+<p><code>D:\Zephyr\zephyrproject\zephyr\boards\others\black_f407zg_pro\black_f407zg_pro.dts</code></p>
+<p>观察三点（不必抄它的引脚）：</p>
+<ol>
+  <li>同样 <code>#include &lt;zephyr/dt-bindings/input/input-event-codes.h&gt;</code></li>
+  <li>同样 <code>compatible = "gpio-keys"</code> + 子节点 <code>gpios</code> + <code>zephyr,code</code></li>
+  <li>PA0 使用 <code>GPIO_ACTIVE_HIGH</code>——与你的 key3 一致</li>
+</ol>
+<p>你的板多了 PE4/PE3/PE2 三颗低有效键，少了它的 PB9/PB8；LED 脚则一致。这就是「抄结构、填自己的契约」。</p>
+
+<h2>9 · 蜂鸣器与触摸：在地图上占位即可</h2>
+<ul>
+  <li><strong>蜂鸣器 PF8</strong>：属于 GPIO <em>输出</em>（或 PWM），不走 Input。以后若要「按键响一声」，是在 <strong>Input 回调里驱动输出</strong>，而不是把蜂鸣器写成 gpio-keys。</li>
+  <li><strong>电容触摸 PA5</strong>：感知路径不是 gpio-keys；等 GPIO 四键闭环（DT → 事件 → 日志）跑通后，再选触摸前端驱动，仍用 <code>input_report_*</code> / 同一套回调。</li>
+</ul>
+
+<h2>10 · 本课主读物（Primary source）</h2>
+<p>请精读 binding 页（含示例与属性表），并对照本机 YAML / 驱动：</p>
+<ul>
+  <li><a href="https://docs.zephyrproject.org/latest/build/dts/api/bindings/input/gpio-keys.html"><strong>gpio-keys — Zephyr Devicetree binding</strong></a></li>
+  <li>本机 <code>dts/bindings/input/gpio-keys.yaml</code>、<code>drivers/input/input_gpio_keys.c</code></li>
+</ul>
+<p>读完合上页，凭记忆默写：子节点两个核心属性；不写 <code>polling-mode</code> 时走什么模式；<code>debounce-interval-ms</code> 在中断模式下干什么——默不出就再打开 <a href="../reference/02-板级IO与gpio-keys速查.html">参考 02</a>。</p>
+
+<h2>11 · 小测验（提取练习）</h2>
+<div class="quiz">
+  <div class="question" data-correct="1">
+    <p class="qnum">QUESTION 1 / 6</p>
+    <p class="qtext">gpio-keys 子节点相对 gpio-leds 子节点，多出来的关键契约是？</p>
+    <div class="choices">
+      <button class="choice">reg 基地址与中断号</button>
+      <button class="choice">zephyr,code 键码属性</button>
+      <button class="choice">pinctrl-0 复用列表</button>
+    </div>
+    <p class="feedback">对：按键要上报 input_event.code，binding 用 zephyr,code；gpios 两边都有。</p>
+  </div>
+
+  <div class="question" data-correct="2">
+    <p class="qnum">QUESTION 2 / 6</p>
+    <p class="qtext">你的 key3（PA0，高电平有效）gpios 标志应写成？</p>
+    <div class="choices">
+      <button class="choice">GPIO_ACTIVE_LOW 低有效</button>
+      <button class="choice">GPIO_PULL_UP 仅上拉</button>
+      <button class="choice">GPIO_ACTIVE_HIGH 高有效</button>
+    </div>
+    <p class="feedback">对：高有效用 GPIO_ACTIVE_HIGH，与黑板 WK_UP 及你的硬件确认一致。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">QUESTION 3 / 6</p>
+    <p class="qtext">父节点不写 polling-mode 时，驱动默认用？</p>
+    <div class="choices">
+      <button class="choice">中断模式（边沿 + 消抖延时）</button>
+      <button class="choice">强制 30 ms 轮询</button>
+      <button class="choice">禁用所有按键</button>
+    </div>
+    <p class="feedback">对：boolean 缺省为 false；走 GPIO 中断 + debounce-interval-ms 消抖。</p>
+  </div>
+
+  <div class="question" data-correct="1">
+    <p class="qnum">QUESTION 4 / 6</p>
+    <p class="qtext">debounce-interval-ms 在中断模式下的含义是？</p>
+    <div class="choices">
+      <button class="choice">只在 polling-mode 才生效</button>
+      <button class="choice">中断后延时这么久再读脚（消抖）</button>
+      <button class="choice">键码上报的最小时间戳</button>
+    </div>
+    <p class="feedback">对：两种模式都用该值；中断模式是消抖等待，轮询模式是轮询周期。</p>
+  </div>
+
+  <div class="question" data-correct="2">
+    <p class="qnum">QUESTION 5 / 6</p>
+    <p class="qtext">同一组 gpio-keys 里想「有的键中断、有的键轮询」，正确做法是？</p>
+    <div class="choices">
+      <button class="choice">在子节点上分别写 polling-mode</button>
+      <button class="choice">只改 debounce-interval-ms</button>
+      <button class="choice">拆成两个 gpio-keys 父节点</button>
+    </div>
+    <p class="feedback">对：polling-mode 是父节点属性，整组共用；混用就拆两组。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">QUESTION 6 / 6</p>
+    <p class="qtext">gpio-keys.yaml 里 include: base.yaml 实际文件在？</p>
+    <div class="choices">
+      <button class="choice">dts/bindings/base/base.yaml</button>
+      <button class="choice">include/zephyr/base.yaml</button>
+      <button class="choice">drivers/input/base.yaml</button>
+    </div>
+    <p class="feedback">对：edtlib 在 dts/bindings/ 下按文件名找；base.yaml 在 base/ 子目录。</p>
+  </div>
+
+  <button class="reset" type="button">重做本课测验</button>
+</div>
+
+<h2>12 · 下一课</h2>
+<p>下一课已就绪：<a href="0003-应用回调打印按键事件.html">第 3 课 · 应用回调打印按键事件</a>。</p>
+
+<footer>
+  <p>Input 教学工作区 · <a href="../MISSION.md">MISSION</a> · <a href="../RESOURCES.md">RESOURCES</a> · <a href="../reference/02-板级IO与gpio-keys速查.html">参考 02</a> · <a href="0001-事件从硬件走到应用.html">第 1 课</a> · <a href="0003-应用回调打印按键事件.html">第 3 课</a></p>
+</footer>
+
+</body>
+</html>

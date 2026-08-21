@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>参考 06 · 设备过滤与输出联动速查</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Reference · 参考文档</p>
+  <h1>设备过滤与输出联动速查</h1>
+  <p class="sub">多回调怎么拆、输出怎么挂、触摸从哪汇入。</p>
+  <p class="meta">配套：<a href="../lessons/0005-联动输出与设备过滤.html">第 5 课</a> · 来源：<a href="https://docs.zephyrproject.org/latest/services/input/index.html">Input</a>、<a href="https://docs.zephyrproject.org/latest/hardware/peripherals/buzzer.html">Buzzer</a></p>
+</header>
+
+<h2>事件流（含输出）</h2>
+<pre><code>gpio-keys / touch 前端
+        │  input_report_key(dev, code, value, sync)
+        ▼
+   Input 总线 ──┬── CALLBACK(longpress 伪设备) → 再 report A/X
+                ├── CALLBACK(double-tap 伪设备) → 再 report C
+                ├── CALLBACK(lp_dev)   → LED / 蜂鸣器
+                ├── CALLBACK(dt_dev)   → LED
+                └── CALLBACK(NULL)     → 调试 dump（可选）</code></pre>
+
+<h2>INPUT_CALLBACK_DEFINE 过滤</h2>
+<table>
+  <thead>
+    <tr><th>第一个参数</th><th>收到什么</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>NULL</code></td><td>系统全部输入事件</td></tr>
+    <tr><td><code>DEVICE_DT_GET(DT_NODELABEL(longpress0))</code></td><td>仅该伪设备 report 的事件</td></tr>
+    <tr><td><code>DEVICE_DT_GET(DT_NODELABEL(gpio_keys))</code></td><td>仅 gpio-keys 原始事件</td></tr>
+  </tbody>
+</table>
+<ul>
+  <li>子系统<strong>只</strong>做设备过滤；按 code / value 在回调内做。</li>
+  <li>伪设备<strong>不吞</strong>上游事件 → <code>NULL</code> 会看到原始 + 映射。</li>
+  <li>同函数挂两次 → 用 <code>INPUT_CALLBACK_DEFINE_NAMED</code>。</li>
+</ul>
+
+<h2>综合示例映射（你的板）</h2>
+<table>
+  <thead>
+    <tr><th>来源</th><th>code</th><th>建议输出</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>longpress0</td><td>KEY_A</td><td>切换 LED0</td></tr>
+    <tr><td>longpress0</td><td>KEY_X</td><td>蜂鸣器短鸣 / 启停</td></tr>
+    <tr><td>double_tap0</td><td>KEY_C</td><td>切换 LED1</td></tr>
+    <tr><td>gpio_keys（可选）</td><td>KEY_2 / KEY_3</td><td>其它联动</td></tr>
+  </tbody>
+</table>
+
+<h2>输出 API 锚点</h2>
+<pre><code>/* LED：板级 gpio-leds + aliases led0/led1 */
+#include &lt;zephyr/drivers/led.h&gt;
+static const struct led_dt_spec led0 = LED_DT_SPEC_GET(DT_ALIAS(led0));
+led_on_dt(&amp;led0);  /  led_off_dt(&amp;led0);
+
+/* 蜂鸣器：compatible = "gpio-buzzer"; alias buzzer0 */
+#include &lt;zephyr/drivers/buzzer.h&gt;
+static const struct device *buzzer = DEVICE_DT_GET(DT_ALIAS(buzzer0));
+buzzer_beep(buzzer, 80);                 <span class="cmt">/* 短鸣 ms；不阻塞等完 */</span>
+buzzer_beep(buzzer, BUZZER_DURATION_FOREVER);
+buzzer_stop(buzzer);</code></pre>
+
+<h2>触摸 PA5 汇入（模型）</h2>
+<pre><code>PA5 前端（数字脚 → gpio-keys 子节点
+         或 触摸芯片驱动）
+      → input_report_key(touch_dev, CODE, pressed, true)
+      → 与机械键同一总线
+      → 按 dev 或 code 过滤后联动输出</code></pre>
+<p>芯片选型未定时，不要把占位节点当最终硬件描述。</p>
+
+<footer>
+  <p>Input 教学工作区 · <a href="../lessons/0005-联动输出与设备过滤.html">第 5 课</a> · <a href="05-长按与双击速查.html">参考 05</a> · <a href="01-事件流地图.html">事件流地图</a></p>
+</footer>
+
+</body>
+</html>

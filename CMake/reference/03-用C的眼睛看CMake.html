@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>参考 03 · 用 C 的眼睛看 CMake（迁移地图）</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Reference · 参考文档</p>
+  <h1>用 C 的眼睛看 CMake</h1>
+  <p class="sub">C → CMake 概念迁移地图。C 知识是学 CMake 的加速器，但注意文末 3 个"类比会骗你"的地方。</p>
+  <p class="meta">配套课程：<a href="../lessons/0002-变量与作用域.html">第 2 课 · 变量与作用域</a> · 术语：<a href="02-CMake术语表.html">术语表</a></p>
+</header>
+
+<h2>0 · 最大的心智转换</h2>
+<table>
+  <thead>
+    <tr><th></th><th>你的 C 程序</th><th>CMake 脚本</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>何时"运行"</td>
+      <td>编译链接之后，用户双击运行时</td>
+      <td><strong>构建之前</strong>的配置阶段（<code>cmake -S . -B build</code> 就是在跑它）</td>
+    </tr>
+    <tr>
+      <td>执行主体</td>
+      <td>CPU 执行机器码</td>
+      <td>cmake 解释器逐行解释脚本</td>
+    </tr>
+    <tr>
+      <td>产物</td>
+      <td>运算结果 / 副作用</td>
+      <td>生成 build.ninja 等构建脚本（第 1 课）</td>
+    </tr>
+  </tbody>
+</table>
+<p><strong>铁律</strong>：CMake 的一切发生在<strong>配置期</strong>；它永远看不到"你程序运行起来"之后的事。构建 ≠ 运行。</p>
+
+<h2>1 · 王牌类比：${} = 预处理器的 #define 替换</h2>
+<p>你在编译原理课学过：<code>#define</code> 是<strong>读到即替换</strong>（可用 <code>-E</code> 验证）。CMake 的 <code>${}</code> 行为与它一模一样：</p>
+<pre><code><span class="cmt">/* C：读这行时 A 已被替换 */</span>
+#define A "hello"
+char b[] = A " world";    <span class="cmt">/* b = "hello world"，之后 A 怎么变都影响不了 b */</span></code></pre>
+<pre><code><span class="cmt"># CMake：同样读到即替换，不是运行时取值 */</span>
+set(A "hello")
+set(B "${A} world")      <span class="cmt"># B = "hello world"</span>
+set(A "changed")         <span class="cmt"># B 不受影响</span></code></pre>
+<p><strong>结论</strong>：<code>${VAR}</code> 不是指针解引用，是宏替换。读到即固定；未定义 → 空字符串且不报错（同 <code>#define</code> 未定义时的直觉）。</p>
+
+<h2>2 · 对照总表（速查）</h2>
+<table>
+  <thead>
+    <tr><th>C</th><th>CMake</th><th>关键差异</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>int x = 5;</code></td><td><code>set(x "5")</code></td><td>无类型，一切皆字符串</td></tr>
+    <tr><td><code>#define M ...</code></td><td><code>macro(m) ... endmacro()</code></td><td>都是文本替换、无作用域隔离</td></tr>
+    <tr><td><code>void f(int a){...}</code></td><td><code>function(f a) ... endfunction()</code></td><td>都有作用域隔离；CMake 参数是字符串</td></tr>
+    <tr><td>函数"返回值"（写穿指针）</td><td><code>PARENT_SCOPE</code> + 间接引用 <code>${OUT_VAR}</code></td><td>CMake 无 return，靠"写到调用者作用域"</td></tr>
+    <tr><td><code>{ }</code> 块作用域</td><td>函数作用域 / <code>add_subdirectory()</code> 的目录作用域</td><td>父→子自动可见，子→父要 PARENT_SCOPE</td></tr>
+    <tr><td><code>#include "x.h"</code></td><td><code>include(x.cmake)</code></td><td>都是"就地展开"，不开新作用域</td></tr>
+    <tr><td><code>int a[3]; a[0]</code></td><td><code>set(a "1" "2" "3")</code> → <code>"1;2;3"</code></td><td>列表是分号字符串；无下标，用 <code>list()</code>/<code>foreach</code></td></tr>
+    <tr><td><code>if (x)</code> 数值真值</td><td><code>if(x)</code> 字符串真值</td><td>假值集合不同，见下</td></tr>
+    <tr><td><code>printf</code></td><td><code>message()</code></td><td>调试望远镜，行为类似</td></tr>
+    <tr><td><code>for (i...)</code> / <code>while</code></td><td><code>foreach()</code> / <code>while()</code></td><td>语法不同，思路相同</td></tr>
+  </tbody>
+</table>
+
+<h2>3 · if() 的真值表（C 程序员最易翻车）</h2>
+<pre><code>if(x)   <span class="cmt"># x 是这些 → 假：未设置 / "" / 0 / N / NO / OFF / FALSE / NOTFOUND / *-NOTFOUND</span>
+        <span class="cmt"># 其余 → 真（包括 "1"、"ON"、"YES"、"TRUE"、"debug" 等任意非假字符串）</span></code></pre>
+<div class="warn"><strong>坑</strong>：C 里 <code>if(0)</code> 为假、<code>if(1)</code> 为真——CMake 里 "0" 假、"1" 真也是这个直觉，但 <strong>"OFF"/"NO"/"FALSE" 这些字符串也是假</strong>！现在只要记住：<strong>比较用 <code>STREQUAL</code></strong>，别靠真值猜。</div>
+
+<h2>4 · 函数 vs 宏：和 C 的取舍一致</h2>
+<pre><code><span class="cmt"># function：有作用域隔离（像 C 函数）——推荐</span>
+function(calc OUT)
+  set(${OUT} "42" PARENT_SCOPE)
+endfunction()
+
+<span class="cmt"># macro：文本替换、无隔离（像 #define）——少用，易污染作用域</span>
+macro(calc_m OUT)
+  set(${OUT} "42")      <span class="cmt"># 没有 PARENT_SCOPE 也能"漏"到外面，因为根本不隔离</span>
+endmacro()</code></pre>
+<p>和 C 一样的直觉：<strong>能用函数就不用宏</strong>（避免意外的变量污染）。</p>
+
+<h2>5 · 3 个"类比会骗你"的地方（背下来）</h2>
+<ol>
+  <li><strong>没有类型系统</strong>：别想着 int/double/指针/结构体；连真值都是字符串判断。</li>
+  <li><strong>没有"运行时"</strong>：CMake 在构建前配置期运行；它管不到你程序运行之后的事。构建 ≠ 运行。</li>
+  <li><strong><code>${}</code> 是读时替换，不是取值</strong>：读到即固定，别当成 <code>*p</code> 每次读最新。</li>
+</ol>
+
+<footer>
+  <p>CMake 教学工作区 · <a href="01-构建系统概念地图.html">概念地图</a> · <a href="02-CMake术语表.html">术语表</a> · <a href="../lessons/0002-变量与作用域.html">第 2 课</a></p>
+</footer>
+
+</body>
+</html>

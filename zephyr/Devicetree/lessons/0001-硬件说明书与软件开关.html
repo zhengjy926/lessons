@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 1 课 · 硬件说明书与软件开关</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0001 · Devicetree 教学工作区</p>
+  <h1>硬件说明书与软件开关</h1>
+  <p class="sub">先建立正确的心理模型——Devicetree 描述「板上有什么硬件、启动时怎么配」；Kconfig 决定「固件里编进哪些软件」。分清这两套，再读 F407 的 .dts 才不会和 prj.conf 搅在一起。</p>
+  <p class="meta">预计 20 分钟 · 无需终端 · 已同步 <a href="../reference/01-dts与kconfig分工.html">DT / Kconfig 分工速查</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：学完你能用自己的话说明「改 UART 波特率默认值」该动 Devicetree，「要不要把 UART 驱动编进固件」该动 Kconfig；并能指出板级硬件描述最终会变成构建目录里的哪两个关键产物。</div>
+
+<h2>1 · 从你的痛点开始</h2>
+<p>你说改引脚、开外设像碰运气——这很正常。Zephyr 里和「这块板长什么样」相关的信息，大多<strong>不在</strong> <code>prj.conf</code> 里，而在 <strong>Devicetree</strong>（设备树）里：板级 <code>.dts</code>、<code>.dtsi</code>、应用侧 <code>.overlay</code>。</p>
+<p>你已经在学 Kconfig：那是「编译期软件开关」。本课要补上另一半：<strong>硬件说明书</strong>。官方原话（<a href="https://docs.zephyrproject.org/latest/build/dts/intro-scope-purpose.html">Scope and purpose</a>）：Devicetree 主要是描述硬件的<strong>层次化数据结构</strong>；Zephyr 用它描述板上有哪些硬件，以及这些硬件的<strong>初始配置</strong>。</p>
+
+<h2>2 · 一句话本质</h2>
+<blockquote>
+  <strong>Devicetree = 给驱动和应用看的硬件说明书</strong>（板上有什么、寄存器在哪、中断怎么接、启动默认怎么配）。构建时把说明书压成 C 宏；驱动用 <code>DT_</code> 宏读取，而不是在源码里写死板级细节。
+</blockquote>
+<p>人类可读的写法叫 <strong>DTS</strong>（devicetree source）。你打开的 <code>board.dts</code> 就是这种文本。官方对照见 <a href="https://docs.zephyrproject.org/latest/build/dts/dt-vs-kconfig.html">Devicetree versus Kconfig</a>。</p>
+
+<h2>3 · 和你已会的 Kconfig 对照</h2>
+<p>官方总结得极短：</p>
+<ul>
+  <li><strong>Devicetree</strong>：描述硬件及其<strong>启动时（boot-time）</strong>配置——外设实例、时钟、中断线、默认波特率等。</li>
+  <li><strong>Kconfig</strong>：决定最终镜像里<strong>编进哪些软件支持</strong>——要不要联网、要不要某类驱动源码等。</li>
+</ul>
+<p>一句话：<strong>DT 偏硬件，Kconfig 偏软件</strong>。</p>
+
+<div class="compare">
+  <div class="card">
+    <h4>Devicetree 管</h4>
+    <p>这块板有 2 个 UART 硬件实例</p>
+    <p>寄存器地址、中断号、启动波特率</p>
+    <p>某个节点 <code>status = "okay"</code> 才启用</p>
+  </div>
+  <div class="card kconfig">
+    <h4>Kconfig 管</h4>
+    <p>固件要不要编入 UART 驱动代码</p>
+    <p>要不要开控制台、日志等软件功能</p>
+    <p><code>CONFIG_UART_*</code> 一类软件裁剪开关</p>
+  </div>
+</div>
+
+<div class="note"><strong>官方举例（UART）</strong>：板有两路 UART → 用两个 DT 节点描述类型（<code>compatible</code>）和地址（<code>reg</code>）等；启动优先级、波特率也常写在 DT。应用若根本不用串口，可用 Kconfig <strong>把驱动源码裁掉</strong>——即使板上的 DT 节点还在。（来源：<a href="https://docs.zephyrproject.org/latest/build/dts/dt-vs-kconfig.html">DT vs Kconfig</a>）</div>
+
+<div class="warn"><strong>新手最大误区</strong>：以为在 <code>prj.conf</code> 里写 <code>CONFIG_GPIO=y</code> 就等于「把某个引脚配好了」。那只是打开 GPIO <strong>软件支持</strong>；引脚接到哪颗 LED、哪个节点叫 <code>led0</code>，要在 Devicetree（或 overlay）里说清楚。</div>
+
+<h2>4 · 输入四件套 → 输出两件套</h2>
+<p>据 <a href="https://docs.zephyrproject.org/latest/build/dts/intro-input-output.html">Input and output files</a>，构建吃进四类输入，吐出你排错时最该看的文件：</p>
+
+<div class="pipeline">
+  <div class="pipe-stage">
+    <div class="st">① 源</div>
+    <div class="io">BOARD.dts</div>
+    <div class="tool">这块板专属硬件</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">② 包含</div>
+    <div class="io">.dtsi（SoC 等）</div>
+    <div class="tool">被 #include 进来</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">③ 叠加</div>
+    <div class="io">.overlay</div>
+    <div class="tool">应用层最后改</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">④ 语义</div>
+    <div class="io">bindings .yaml</div>
+    <div class="tool">解释属性含义</div>
+  </div>
+</div>
+
+<p>然后构建生成（在你的 <code>build/zephyr/</code> 一类目录）：</p>
+<ul>
+  <li><code>zephyr.dts</code> —— <strong>合并后的最终设备树</strong>（排错首选：节点到底有没有、属性最终是啥）</li>
+  <li><code>devicetree_generated.h</code> —— 给 C 用的宏；请通过 <code>devicetree.h</code> 的 <code>DT_</code> API 使用，不要直接 include 生成头硬啃</li>
+</ul>
+<p>板级 <code>BOARD.dts</code> 通常 <code>#include</code> 一串 SoC 的 <code>.dtsi</code>；overlay 会<strong>接在后面</strong>合并，所以能覆盖板级默认值。bindings 是「胶水」：没有匹配的 YAML，构建就不知道属性该怎么变成宏。</p>
+
+<pre><code><span class="cmt"># 心智模型（不是真实文件内容）</span>
+boards/.../my_f407.dts     <span class="cmt"># 板：LED、按键、选用哪路 UART</span>
+  #include "stm32f407.dtsi" <span class="cmt"># SoC：片上外设骨架（常默认 disabled）</span>
+app/.../*.overlay           <span class="cmt"># 应用：再改/再开某几个节点</span>
+dts/bindings/.../*.yaml     <span class="cmt"># 说明书的「字段词典」</span>
+        │
+        ▼  构建
+build/zephyr/zephyr.dts
+build/.../devicetree_generated.h  →  驱动 / 应用用 DT_ 宏读取</code></pre>
+
+<h2>5 · 和你目标的关系</h2>
+<p>「读懂 F407 的 .dts」= 会顺着 <code>#include</code> 看 SoC 骨架 + 板级补丁，再对照构建产物 <code>zephyr.dts</code>。「写 .dts 新增外设」在 Zephyr 里<strong>常常不是从零发明一个外设</strong>，而是：SoC 的 <code>.dtsi</code> 里节点已在 → 板级或 overlay 里改 <code>status</code>、配引脚、挂传感器子节点。后面几课会按这条真实路径教你写。</p>
+
+<h2>6 · 本课主读物（Primary source）</h2>
+<p>请打开官方短文并通读一遍（约 10 分钟）：</p>
+<p><a href="https://docs.zephyrproject.org/latest/build/dts/dt-vs-kconfig.html"><strong>Devicetree versus Kconfig</strong></a></p>
+<p>读完后，把文中 UART 例子用自己的话复述一遍——这就是本课要固化的存储强度。</p>
+<p>若还想多一点直觉，可扫一眼 <a href="https://docs.zephyrproject.org/latest/build/dts/intro-scope-purpose.html">Scope and purpose</a> 的流程图说明。</p>
+
+<h2>7 · 小测验（提取练习）</h2>
+<div class="quiz">
+  <div class="question" data-correct="1">
+    <p class="qnum">QUESTION 1 / 3</p>
+    <p class="qtext">板子上有两路 UART 硬件，应主要用什么描述它们的存在与地址？</p>
+    <div class="choices">
+      <button class="choice">用 Kconfig 写两个 CONFIG 开关</button>
+      <button class="choice">用 Devicetree 写两个硬件节点</button>
+      <button class="choice">用 C 头文件各写一个宏名</button>
+    </div>
+    <p class="feedback">对：官方明确硬件实例与寄存器等用 Devicetree 节点描述；Kconfig 管要不要编进 UART 软件支持。</p>
+  </div>
+
+  <div class="question" data-correct="2">
+    <p class="qnum">QUESTION 2 / 3</p>
+    <p class="qtext">应用完全不用串口，想从固件里拿掉 UART 驱动源码，优先改哪里？</p>
+    <div class="choices">
+      <button class="choice">删掉板级 dts 里全部节点</button>
+      <button class="choice">改 bindings 里的 YAML 文件</button>
+      <button class="choice">用 Kconfig 裁掉相关驱动</button>
+    </div>
+    <p class="feedback">对：官方例子——即使 DT 仍有 UART 节点，也可用 Kconfig 不把驱动编进镜像。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">QUESTION 3 / 3</p>
+    <p class="qtext">怀疑 overlay 没生效时，构建目录里最该先打开哪个文件核对最终节点？</p>
+    <div class="choices">
+      <button class="choice">合并后的 zephyr.dts 文本</button>
+      <button class="choice">应用侧的 prj.conf 配置</button>
+      <button class="choice">西仓库里的 west.yml 清单</button>
+    </div>
+    <p class="feedback">对：官方把最终合并树写成 zephyr.dts，专门用于调试 DT 问题。</p>
+  </div>
+
+  <button class="reset" type="button">重做本课测验</button>
+</div>
+
+<h2>8 · 下一课</h2>
+<p>下一课已就绪：<a href="0002-节点compatible与status.html">第 2 课 · 节点、compatible 与 status</a>。有疑问随时问我——我是你的老师，卡在哪一句就问哪一句。</p>
+
+<footer>
+  <p>Devicetree 教学工作区 · <a href="../MISSION.md">MISSION</a> · <a href="../RESOURCES.md">RESOURCES</a> · <a href="../reference/01-dts与kconfig分工.html">参考 01</a> · <a href="0002-节点compatible与status.html">第 2 课</a></p>
+</footer>
+
+</body>
+</html>

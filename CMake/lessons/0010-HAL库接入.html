@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 10 课 · HAL 库接入：vendor 真实 ST HAL</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0010 · CMake 教学工作区 · 扩展课</p>
+  <h1>HAL 库接入：vendor 真实 ST HAL</h1>
+  <p class="sub">不手写 HAL——从 ST 官方仓库把<strong>真实 HAL</strong> vendoring 进工程，用 CMake 组织成库 target，并实现 ST 的模块开关机制。这是你在真实嵌入式项目里会遇到的完整流程。</p>
+  <p class="meta">预计 35 分钟 · 需要终端 + 网络（下载一次后离线可建）· 回顾：<a href="0009-真实STM32工程化.html">第 9 课</a> · <a href="0005-条件与选项.html">第 5 课</a> · <a href="0007-依赖与find_package.html">第 7 课</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：学完你能把真实 STM32Cube HAL（而非手写替代品）接入 CMake 工程，并且知道真实集成里会撞上的坑（子模块、编码、符号命名、缺失宏）。<code>vendor_st_hal.ps1</code> 是可复现的下载脚本。</div>
+
+<h2>1 · 原理：真实 HAL 在哪儿、vendor 是什么</h2>
+<p>真实 STM32 HAL 源码分散在 ST 官方 GitHub 的<strong>三个仓库</strong>（这是你在 STM32Cube 里解压后看到的 Drivers/ 的出处）：</p>
+<table>
+  <thead>
+    <tr><th>仓库</th><th>内容</th><th>在你的工程里</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>STM32CubeF4</code></td><td>整个 Cube 包；其中 <code>Drivers/CMSIS/Core/Include</code> 是内核寄存器头（<code>core_cm4.h</code>）</td><td><code>Drivers/CMSIS/Core/Include/</code></td></tr>
+    <tr><td><code>cmsis_device_f4</code></td><td>F4 设备头 + 系统初始化 + 启动文件</td><td><code>Drivers/CMSIS/Device/ST/STM32F4xx/</code></td></tr>
+    <tr><td><code>stm32f4xx_hal_driver</code></td><td>HAL 驱动源码（Inc/ + Src/）</td><td><code>Drivers/STM32F4xx_HAL_Driver/</code></td></tr>
+  </tbody>
+</table>
+
+<div class="warn"><strong>第一个坑（当场踩到）</strong>：在 <code>STM32CubeF4</code> 仓库里直接找 HAL 源码会找不到——因为 <code>Drivers/STM32F4xx_HAL_Driver</code> 是<strong>git 子模块（submodule）</strong>，主仓库只存一个"指针"，源码在独立的 <code>stm32f4xx_hal_driver</code> 仓库里。所以要从三个仓库分别拿。</div>
+
+<p><strong>Vendor（引入第三方源码进自己工程）</strong>是真实嵌入式团队的常规做法：下载固定版本的文件到 <code>Drivers/</code>，用脚本记录来源（可复现），然后交给 CMake 编译。本课先做一次 vendor，之后工程<strong>完全离线可构建</strong>。</p>
+
+<h2>2 · Vendor：可复现的下载脚本</h2>
+<p><code>labs/0010/scripts/vendor_st_hal.ps1</code> 把三个仓库里我们需要的文件下载到 <code>Drivers/</code>。它做了三件事：</p>
+<ul>
+  <li><strong>记录来源</strong>：脚本头部注释写明每个仓库 + 分支（本课用 master，真实项目应锁定到具体 tag/commit）</li>
+  <li><strong>只取所需</strong>：只下载点灯需要的模块（GPIO/RCC/FLASH/PWR/CORTEX…），不是整个 HAL（省几百 MB）</li>
+  <li><strong>可复现</strong>：任何人跑一遍脚本得到相同文件</li>
+</ul>
+<pre><code>cd f:\note\CMake\labs\0010
+powershell -ExecutionPolicy Bypass -File .\scripts\vendor_st_hal.ps1</code></pre>
+
+<div class="warn"><strong>第二个坑（当场踩到）</strong>：脚本最初写了中文注释，在 PowerShell 5.1 下因为 <strong>UTF-8 无 BOM 被按 ANSI 误读</strong>，直接解析失败。修法：脚本<strong>全用 ASCII</strong>。教训：跨平台脚本（尤其 Windows PowerShell）别依赖非 ASCII 字符。</div>
+
+<h2>3 · CMake 集成：HAL 作库 target</h2>
+<p>和第 9 课几乎一样的模式，只是 HAL 源码是真实的、更大：</p>
+<pre><code>add_library(stm32_hal STATIC
+    ${HAL_SRC}/stm32f4xx_hal.c
+    ${HAL_SRC}/stm32f4xx_hal_cortex.c
+    ${HAL_SRC}/stm32f4xx_hal_gpio.c
+    ${HAL_SRC}/stm32f4xx_hal_rcc.c ${HAL_SRC}/stm32f4xx_hal_rcc_ex.c
+    ${HAL_SRC}/stm32f4xx_hal_flash.c ${HAL_SRC}/stm32f4xx_hal_flash_ex.c
+    ${HAL_SRC}/stm32f4xx_hal_pwr.c ${HAL_SRC}/stm32f4xx_hal_pwr_ex.c)
+
+target_include_directories(stm32_hal PUBLIC
+    ${HAL_INC} ${HAL_INC}/Legacy ${CMSIS_CORE_INC} ${DEVICE_INC}
+    ${CMAKE_CURRENT_BINARY_DIR})          <span class="cmt"># 生成的 conf.h</span>
+target_compile_definitions(stm32_hal PUBLIC STM32F407xx)  <span class="cmt"># 真实 stm32f4xx.h 靠它选 stm32f407xx.h</span>
+target_compile_options(stm32_hal PRIVATE ${CHIP_FLAGS})</code></pre>
+
+<p>固件 target 用 ST 官方启动文件 + 系统初始化：</p>
+<pre><code>add_executable(firmware
+    ${DEVICE_SRC}/Templates/gcc/startup_stm32f407xx.s   <span class="cmt"># ST 官方启动（真实）</span>
+    ${DEVICE_SRC}/system_stm32f4xx.c                    <span class="cmt"># ST 官方系统初始化（真实）</span>
+    Core/Src/crt_stub.c                                 <span class="cmt"># __libc_init_array 桩</span>
+    Core/Src/main.c)
+target_link_libraries(firmware PRIVATE stm32_hal)</code></pre>
+
+<div class="warn"><strong>第三/四个坑（当场踩到）</strong>：
+<ul>
+  <li><strong>ST 启动文件调用 <code>__libc_init_array</code></strong>（C 运行时构造器循环）——但我们用 <code>-nostdlib</code>，没有它。修法：写一个 1 行的桩函数 <code>void __libc_init_array(void){}</code>（真实嵌入式工程的常规操作）。</li>
+  <li><strong>链接脚本符号命名</strong>：ST 启动文件找的是 <code>_sdata/_edata/_sbss/_ebss/_sidata</code>，而我之前用的 <code>__data_start</code> 那套对不上 → 链接报 undefined symbol。修法：链接脚本改用 ST 的命名。</li>
+</ul></div>
+
+<h2>4 · 模块开关：真实 HAL 的 conf.h 机制</h2>
+<p>真实 HAL 的模块开关入口是 <code>stm32f4xx_hal_conf.h</code>（CubeMX 生成）。它的结构（第 5 课 <code>configure_file</code> 正好接手）：</p>
+<ul>
+  <li><strong>模块选择区</strong>：<code>#define HAL_xxx_MODULE_ENABLED</code>（我们用 <code>#cmakedefine</code> 由 CMake option 控制）</li>
+  <li><strong>配置值区</strong>：HSE_VALUE、VDD_VALUE、TICK_INT_PRIORITY…（照抄真实模板）</li>
+  <li><strong>底部"按开关包含模块头"</strong>：<code>#ifdef HAL_GPIO_MODULE_ENABLED #include "stm32f4xx_hal_gpio.h" #endif</code>——这是真实 HAL 把模块头接进来的机制</li>
+</ul>
+<p>我们把它做成 <code>Core/Inc/stm32f4xx_hal_conf.h.in</code>（模块开关用 <code>#cmakedefine</code>），配置值取自真实 <code>stm32f4xx_hal_conf_template.h</code>，再由 <code>configure_file</code> 生成。开关实验（都验证过）：</p>
+<pre><code>cmake --preset arm -DHAL_GPIO_MODULE_ENABLED=OFF   <span class="cmt"># conf.h 变 #undef，main 报 GPIO_InitTypeDef 未定义</span>
+cmake --preset arm -DHAL_GPIO_MODULE_ENABLED=ON    <span class="cmt"># 恢复</span></code></pre>
+
+<h2>5 · 动手：构建并验证（labs/0010）</h2>
+<pre><code>cd f:\note\CMake\labs\0010
+powershell -ExecutionPolicy Bypass -File .\scripts\vendor_st_hal.ps1   <span class="cmt"># 若还没 vendor</span>
+cmake --preset arm
+cmake --build build     <span class="cmt"># 产出 firmware + bin + hex</span></code></pre>
+
+<p><strong>验证 1：确认用的是真实 HAL</strong>（反汇编/符号体积——真实 HAL 的 <code>HAL_GPIO_Init</code> 有近 1KB，处理所有 GPIO 模式）：</p>
+<pre><code>llvm-nm --size-sort build/firmware
+  000003b6 T HAL_GPIO_Init    <span class="cmt">← 真实 HAL：950 字节（我手写的才 ~100 字节）</span>
+  00000036 T HAL_Init
+
+llvm-objdump -d build/firmware
+  bl main
+  bl HAL_Init
+  bl HAL_GPIO_Init
+  bl HAL_GPIO_TogglePin
+  bl HAL_Delay</code></pre>
+
+<p><strong>验证 2：模块开关</strong>（上面第 4 节的命令）。打开 <code>build/stm32f4xx_hal_conf.h</code> 看 <code>#define / #undef</code> 切换。</p>
+
+<div class="note"><strong>本课验证过的完整证据链</strong>：真实文件大小（core_cm4.h 121KB / stm32f4xx.h 12KB / HAL 源 19KB）、函数体积（HAL_GPIO_Init=950B）、main 调用链（含 HAL_Init 内部再调 HAL_NVIC_SetPriorityGrouping/InitTick/MspInit）、模块开关 OFF→编译失败 / ON→成功。</div>
+
+<h2>6 · 精读推荐（本课的原始资料）</h2>
+<ul>
+  <li><strong>必读</strong>：ST 官方 <a href="https://github.com/STMicroelectronics/stm32f4xx_hal_driver">stm32f4xx_hal_driver</a> 与 <a href="https://github.com/STMicroelectronics/cmsis_device_f4">cmsis_device_f4</a>——本课所有源码的真实出处；对照 <code>stm32f4xx_hal_conf_template.h</code> 看全版 conf。</li>
+  <li><strong>子模块</strong>：Git submodule 概念（为什么主仓库里找不到 HAL 源码）——<a href="https://git-scm.com/book/en/v2/Git-Tools-Submodules">Git 官方文档</a>。</li>
+  <li><strong>回顾</strong>：第 5 课 <a href="0005-条件与选项.html">configure_file</a>、第 3 课 <a href="0003-Target与ModernCMake.html">target 传递依赖</a>、第 7 课 <a href="0007-依赖与find_package.html">依赖接入</a>。</li>
+</ul>
+
+<h2>7 · 小测验（凭记忆回答，再点选项看反馈）</h2>
+<div class="quiz">
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q1</p>
+    <p class="qtext">在 STM32CubeF4 主仓库里找不到 HAL 源码，原因是？</p>
+    <div class="choices">
+      <button class="choice">A. 源码太大被删了</button>
+      <button class="choice">B. HAL_Driver 是 git 子模块</button>
+      <button class="choice">C. 在另一个分支上</button>
+      <button class="choice">D. 需要付费下载</button>
+    </div>
+    <p class="feedback">B。Drivers/STM32F4xx_HAL_Driver 是 submodule，主仓库只存指针；源码在独立的 stm32f4xx_hal_driver 仓库。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q2</p>
+    <p class="qtext">为什么 -nostdlib 下要给 ST 启动文件补 __libc_init_array 桩？</p>
+    <div class="choices">
+      <button class="choice">A. 启动文件会调它，标准库里才有，我们去掉了</button>
+      <button class="choice">B. 启动文件不需要它</button>
+      <button class="choice">C. 它用来配置时钟</button>
+      <button class="choice">D. 它是链接脚本的一部分</button>
+    </div>
+    <p class="feedback">A。ST 启动在 main 前调 __libc_init_array（跑 C++ 全局构造器）；-nostdlib 下没有，写个空函数即可。</p>
+  </div>
+
+  <div class="question" data-correct="2">
+    <p class="qnum">Q3</p>
+    <p class="qtext">真实 HAL 的模块头是怎么被包含进来的？</p>
+    <div class="choices">
+      <button class="choice">A. 每个 .c 里 #include 全部模块</button>
+      <button class="choice">B. stm32f4xx_hal.h 里无条件包含</button>
+      <button class="choice">C. conf.h 底部按开关 #ifdef 包含</button>
+      <button class="choice">D. 链接器自动处理</button>
+    </div>
+    <p class="feedback">C。stm32f4xx_hal.h 只包含 conf.h；conf.h 底部 #ifdef HAL_xxx_MODULE_ENABLED #include 对应模块头。</p>
+  </div>
+
+  <div class="question" data-correct="3">
+    <p class="qnum">Q4</p>
+    <p class="qtext">ST 启动文件引用的数据段符号名是？</p>
+    <div class="choices">
+      <button class="choice">A. __data_start</button>
+      <button class="choice">B. __bss_start</button>
+      <button class="choice">C. data_load</button>
+      <button class="choice">D. _sdata/_edata/_sbss/_ebss/_sidata</button>
+    </div>
+    <p class="feedback">D。ST 用 _sdata 等短命名；链接脚本必须用同一套，否则 undefined symbol。</p>
+  </div>
+
+</div>
+
+<div class="q-callout note"><strong>有问题就问</strong>：真实集成的坑（子模块、编码、符号命名、缺失宏）都值得记牢。接下来可扩展：<strong>FreeRTOS 接入</strong>（RTOS 也要类似 vendor）/ <strong>OpenOCD 烧录调试</strong> / <strong>FetchContent 自动拉真实库</strong>。</div>
+
+<footer>
+  <p>CMake 教学工作区 · <a href="../reference/01-构建系统概念地图.html">概念地图</a> · <a href="../reference/02-CMake术语表.html">术语表</a> · 工程在 <code>labs/0010/</code>（vendor 脚本：<code>scripts/vendor_st_hal.ps1</code>）</p>
+</footer>
+
+</body>
+</html>

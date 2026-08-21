@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>参考 02 · 术语表</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Reference · 参考文档</p>
+  <h1>编译过程 · 术语表</h1>
+  <p class="sub">本课程所有课程统一使用这套术语。按字母/逻辑分组，中文在前，英文原词在后。</p>
+  <p class="meta">配套课程：<a href="../lessons/0001-编译之旅总览.html">第 1 课</a> · <a href="01-编译流水线地图.html">流水线地图</a></p>
+</header>
+
+<h2>编译流程阶段</h2>
+<table>
+  <thead><tr><th>术语</th><th>英文</th><th>含义</th></tr></thead>
+  <tbody>
+    <tr><td>预处理</td><td>preprocessing</td><td>纯文本处理：头文件展开、宏替换、条件编译、删注释。<code>gcc -E</code></td></tr>
+    <tr><td>编译（狭义的）</td><td>compilation proper</td><td>把预处理后的 C 转成汇编。<code>-S</code>。前端→中端→后端</td></tr>
+    <tr><td>汇编</td><td>assembly</td><td>把汇编文本逐条翻译成机器码，打包进目标文件。<code>-c</code></td></tr>
+    <tr><td>链接</td><td>linking</td><td>合并多个目标文件、定地址、解析符号与重定位，产出可执行文件</td></tr>
+  </tbody>
+</table>
+
+<h2>编译器内部（前端→中端→后端）</h2>
+<table>
+  <thead><tr><th>术语</th><th>英文</th><th>含义</th></tr></thead>
+  <tbody>
+    <tr><td>词法分析</td><td>lexing / tokenization</td><td>把字符流切成"记号"（token）：关键字、标识符、数字、符号</td></tr>
+    <tr><td>记号</td><td>token</td><td>词法分析的最小产物，带"种类"（标识符/数字/运算符）与"位置"（行:列），报错定位全靠它</td></tr>
+    <tr><td>语法分析</td><td>parsing</td><td>按文法把 token 组织成语法树（AST），检查语法</td></tr>
+    <tr><td>抽象语法树</td><td>AST</td><td>源码的结构化表示，编译器内部的第一种"理解"，用树形嵌套体现运算优先级</td></tr>
+    <tr><td>三地址码</td><td>three-address code</td><td>每条指令最多一个运算、两个操作数、一个结果，如 <code>%4 = mul i32 %3, 3</code></td></tr>
+    <tr><td>虚拟寄存器</td><td>virtual register</td><td>IR 里无限多的临时值 <code>%N</code>（SSA 名），后端再分配到物理寄存器或栈</td></tr>
+    <tr><td>中间表示</td><td>intermediate representation, IR</td><td>独立于语言和 CPU 的代码表示，优化的舞台</td></tr>
+    <tr><td>LLVM IR</td><td>LLVM IR</td><td>Clang/armclang 的中间表示，SSA 形式，三地址码风格</td></tr>
+    <tr><td>GIMPLE</td><td>GIMPLE</td><td>GCC 的中间表示（由 GENERIC 降级而来）</td></tr>
+    <tr><td>RTL</td><td>RTL</td><td>GCC 后端表示，接近机器指令、与目标机相关</td></tr>
+    <tr><td>SSA</td><td>Static Single Assignment</td><td>每个变量只赋值一次的表示，让数据流分析变得简单</td></tr>
+    <tr><td>优化 pass</td><td>optimization pass</td><td>编译器里一个独立的小变换步骤，几十个 pass 串成流水线</td></tr>
+    <tr><td>优化级别</td><td>-O level</td><td>预打包的 pass 组合：-O0/-O1/-O2/-O3/-Os/-Oz，级别越高 pass 越激进</td></tr>
+    <tr><td>未定义行为</td><td>undefined behavior, UB</td><td>标准未规定行为的代码（如 int 溢出），优化器可自由假设——嵌入式"优化 bug"头号来源</td></tr>
+    <tr><td>volatile</td><td>volatile</td><td>告诉编译器"该访问有副作用"：不许删、不许合并、不许重排。硬件寄存器/中断共享变量必加</td></tr>
+    <tr><td>优化报告</td><td>optimization remarks</td><td>clang 的 <code>-Rpass*</code> 系列：让优化器汇报它动了哪行代码、为什么</td></tr>
+    <tr><td>指令选择</td><td>instruction selection</td><td>后端把 IR 映射为具体 CPU 指令</td></tr>
+    <tr><td>寄存器分配</td><td>register allocation</td><td>把虚拟寄存器/临时值分配到物理寄存器（r0-r15）或压栈</td></tr>
+    <tr><td>溢出</td><td>spill</td><td>物理寄存器不够时把值临时放栈上（表现为大量 <code>ldr/str [sp,...]</code>）</td></tr>
+    <tr><td>栈帧</td><td>stack frame</td><td>一个函数在栈上占用的区域：保存的寄存器 + 局部变量 + 传参区</td></tr>
+    <tr><td>帧指针</td><td>frame pointer</td><td>指向当前栈帧基址的寄存器（Thumb 常用 r7），调试器靠它重建调用栈</td></tr>
+    <tr><td>调用者保存</td><td>caller-saved</td><td>r0-r3：调用者负责保护，被调函数可随意改动</td></tr>
+    <tr><td>被调用者保存</td><td>callee-saved</td><td>r4-r11：被调函数要用就得先 push、返回前 pop</td></tr>
+    <tr><td>指令调度</td><td>instruction scheduling</td><td>重排指令以利用流水线/减少停顿</td></tr>
+    <tr><td>内联</td><td>inlining</td><td>把函数体直接展开到调用处，省去调用开销</td></tr>
+    <tr><td>常量折叠</td><td>constant folding</td><td>编译期直接算出常量表达式结果</td></tr>
+    <tr><td>常量传播</td><td>constant propagation</td><td>把已知常量顺着数据流一路传下去，最终常量化</td></tr>
+    <tr><td>死代码消除</td><td>dead code elimination, DCE</td><td>删除"算了但从未被使用"的代码</td></tr>
+    <tr><td>公共子表达式消除</td><td>common subexpression elimination, CSE</td><td>重复计算的表达式只算一次、复用结果</td></tr>
+    <tr><td>强度削减</td><td>strength reduction</td><td>把昂贵运算换成便宜的，如 <code>x*3</code> → <code>x+(x&lt;&lt;1)</code></td></tr>
+    <tr><td>尾调用优化</td><td>tail call optimization</td><td>函数末尾的调用直接跳转、复用栈帧，尾递归因此能变循环</td></tr>
+    <tr><td>LTO</td><td>Link Time Optimization</td><td>把优化推迟到链接期，跨 .o 文件做全局优化</td></tr>
+  </tbody>
+</table>
+
+<h2>目标文件与 ELF</h2>
+<table>
+  <thead><tr><th>术语</th><th>英文</th><th>含义</th></tr></thead>
+  <tbody>
+    <tr><td>目标文件</td><td>object file</td><td>汇编产物（<code>.o</code>），ELF 可重定位文件</td></tr>
+    <tr><td>ELF</td><td>Executable and Linkable Format</td><td>Linux/ARM 目标的标准可执行/目标文件格式（你手头 clang 产出 <code>elf32-littlearm</code>）</td></tr>
+    <tr><td>段</td><td>section</td><td>ELF 中按属性归类的数据块，如 .text/.data/.bss</td></tr>
+    <tr><td>节头表</td><td>section header table</td><td>ELF 的"目录"：记录每个 section 的名字/类型/偏移/大小/属性</td></tr>
+    <tr><td>代码段</td><td>.text</td><td>存放机器指令</td></tr>
+    <tr><td>数据段</td><td>.data</td><td>存放已初始化的全局/静态变量</td></tr>
+    <tr><td>BSS 段</td><td>.bss</td><td>未初始化的全局/静态变量（不占文件空间，运行时清零）</td></tr>
+    <tr><td>符号表</td><td>symbol table, .symtab</td><td>函数与变量的"名片"：类型、绑定（全局/局部）、所在段、偏移</td></tr>
+    <tr><td>未定义符号</td><td>undefined symbol, UND</td><td>本文件引用但未定义（如 extern 函数），链接器负责解析；找不到即报 undefined reference</td></tr>
+    <tr><td>字符串表</td><td>string table, .strtab/.shstrtab</td><td>符号名/节名的存储池，符号表只存"第几号名字"以省空间</td></tr>
+    <tr><td>重定位</td><td>relocation</td><td>链接器要填的"欠账"：调用目标地址、变量地址</td></tr>
+    <tr><td>重定位类型</td><td>relocation type</td><td>决定怎么填：R_ARM_THM_CALL=函数调用、R_ARM_THM_MOVW/MOVT_ABS=加载变量地址</td></tr>
+    <tr><td>入口点</td><td>entry point</td><td>程序第一条指令地址（裸机上是复位向量）</td></tr>
+    <tr><td>弱符号</td><td>weak symbol</td><td>可被覆盖的符号（默认 0，重复定义也不报错）</td></tr>
+    <tr><td>链接脚本</td><td>linker script, .ld</td><td>告诉链接器：内存布局、每段放哪、符号分配</td></tr>
+    <tr><td>MEMORY 块</td><td>MEMORY</td><td>链接脚本里声明物理内存区：名字、属性（rx/rwx）、起始地址、大小</td></tr>
+    <tr><td>SECTIONS 块</td><td>SECTIONS</td><td>链接脚本里定义布局：每个输出段由哪些输入段合并、放哪块内存</td></tr>
+    <tr><td>KEEP()</td><td>KEEP()</td><td>链接脚本指令：强制保留某段，防 --gc-sections 误删（向量表必加）</td></tr>
+    <tr><td>加载/运行地址</td><td>LMA / VMA</td><td>LMA=内容在文件/Flash 中的地址，VMA=运行时地址；.data 初始值在 Flash、运行时拷到 RAM</td></tr>
+    <tr><td>map 文件</td><td>map file</td><td>链接器输出的地址布局清单：每个符号/段的最终地址与体积</td></tr>
+  </tbody>
+</table>
+
+<h2>嵌入式 / ARM 特有</h2>
+<table>
+  <thead><tr><th>术语</th><th>英文</th><th>含义</th></tr></thead>
+  <tbody>
+    <tr><td>Thumb-2</td><td>Thumb-2</td><td>Cortex-M 的 16/32 位混合指令集，密度高、性能好</td></tr>
+    <tr><td>AAPCS</td><td>ARM ABI Procedure Call Standard</td><td>函数参数/返回值如何用寄存器传递（r0-r3、LR、SP、栈帧）</td></tr>
+    <tr><td>启动文件</td><td>startup / start-up code</td><td>复位后最先执行的汇编：建栈、搬数据、清零 .bss、跳 main</td></tr>
+    <tr><td>向量表</td><td>vector table</td><td>Flash 起始处的一串地址：初始 SP + 各异常入口</td></tr>
+    <tr><td>链接时垃圾回收</td><td>--gc-sections</td><td>从入口做可达性分析，丢弃未被引用的 section；配合 -ffunction-sections 减小固件体积</td></tr>
+    <tr><td>烧录镜像</td><td>binary image, .bin/.hex</td><td>最终要烧进 Flash 的纯字节/记录格式（由 ELF 转换）</td></tr>
+    <tr><td>纯二进制</td><td>.bin</td><td>从起始地址连续排列的原始字节，无地址/校验信息，烧录时按偏移放</td></tr>
+    <tr><td>Intel HEX</td><td>.hex</td><td>文本格式，每行=长度+地址+类型+数据+校验和；自带地址，适合分散烧录/OTA</td></tr>
+    <tr><td>镜像转换</td><td>objcopy / fromelf</td><td>把 ELF 转成 bin/hex：GNU 系用 objcopy，Keil 用 fromelf（--bin/--i32）</td></tr>
+    <tr><td>校验和</td><td>checksum</td><td>使每行字节和补成 0 的值，烧录器用它检测数据是否损坏</td></tr>
+    <tr><td>semihosting</td><td>semihosting</td><td>裸机 printf 通过调试器借宿主机 I/O 的机制（常见于链接脚本/重定向问题）</td></tr>
+  </tbody>
+</table>
+
+<footer>
+  <p>参考 02 · 术语表 — <a href="../lessons/00-索引.html">课程索引</a> · <a href="01-编译流水线地图.html">流水线地图</a> · 本表会随课程持续扩充。</p>
+</footer>
+
+</body>
+</html>

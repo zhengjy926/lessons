@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 2 课 · 编译器的前端：从文本到中间表示</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0002 · 编译过程的底层原理</p>
+  <h1>编译器的前端：从文本到中间表示</h1>
+  <p class="sub">C 文本是怎么变成 <code>LLVM IR</code> 的？前端三步：词法 → 语法 → 生成 IR。本课亲自看到每一步。</p>
+  <p class="meta">预计 25 分钟 · 需要终端 · 前置：<a href="0001-编译之旅总览.html">第 1 课</a> · 术语见 <a href="../reference/02-术语表.html">术语表</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：你能用 <code>clang</code> 亲眼看到同一个函数的三副面孔——<strong>token 流</strong>、<strong>语法树 AST</strong>、<strong>LLVM IR</strong>，并读懂 IR 的每一条指令。这是"编译器怎么理解你的代码"的第一层。</div>
+
+<h2>1 · 回顾：黑盒里三段，本课讲"前端"</h2>
+<p>第 1 课我们把"编译"（② 阶段）拆成了三段：</p>
+<div class="pipeline">
+  <div class="pipe-stage"><div class="st">前端</div><div class="io">.i → AST → LLVM IR</div><div class="tool">本课主角</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">中端</div><div class="io">IR 优化</div><div class="tool">下一课</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">后端</div><div class="io">IR → ARM 汇编</div><div class="tool">再下一课</div></div>
+</div>
+<p>前端的作用一句话：<strong>把"给人读的文本"翻译成"给编译器读的结构"</strong>。C 的语法是人类友好的（有括号、运算符、函数），但计算机只认简单的东西。前端负责逐步"降级"。</p>
+
+<h2>2 · 前端的三步流水线</h2>
+<div class="pipeline">
+  <div class="pipe-stage"><div class="st">① 词法分析</div><div class="io">文本 → token 流</div><div class="tool">lexer</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">② 语法分析</div><div class="io">token → AST</div><div class="tool">parser</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">③ 语义+生成</div><div class="io">AST → LLVM IR</div><div class="tool">sema + codegen</div></div>
+</div>
+<ul>
+  <li><strong>词法分析</strong>：把字符流切成"记号"（token）。这一步<em>不管语法</em>，只识别"这是标识符、那是数字、这是加号"。</li>
+  <li><strong>语法分析</strong>：按 C 文法把 token 组装成<strong>抽象语法树（AST）</strong>——揭示运算的层级（谁先算、谁嵌套在谁里面）。</li>
+  <li><strong>语义分析 + 代码生成</strong>：检查类型是否正确，然后遍历 AST 生成 <strong>LLVM IR</strong>——一种接近机器的中间表示。</li>
+</ul>
+
+<div class="note"><strong>类比</strong>：读一句英文。<strong>词法</strong>=把句子拆成单词（"cat"、"runs"、"fast"）；<strong>语法</strong>=看出"cat runs"是主谓结构；<strong>语义</strong>=理解"猫跑得快"的意思。词法不管单词是否通顺，语法不管意思是否合理，一层比一层"懂"。</div>
+
+<h2>3 · 动手① 词法分析：看到 token 流</h2>
+<p>我们用一个刻意不含 <code>#include</code> 的小文件（<code>labs/0002/front.c</code>），让输出干净：</p>
+<pre><code><span class="cmt">// labs/0002/front.c</span>
+typedef unsigned int u32;
+
+u32 compute(u32 raw)
+{
+    return raw * 3 + 1;
+}</code></pre>
+<p>用 clang 的 <code>-dump-tokens</code> 让词法分析器把 token 吐出来：</p>
+<pre><code>clang --target=arm-none-eabi -mcpu=cortex-m4 -mthumb \
+      -Xclang -dump-tokens -fsyntax-only front.c</code></pre>
+<pre><code>typedef 'typedef'    [StartOfLine]  Loc=&lt;front.c:3:1&gt;
+unsigned 'unsigned'  [LeadingSpace] Loc=&lt;front.c:3:9&gt;
+int 'int'            [LeadingSpace] Loc=&lt;front.c:3:18&gt;
+identifier 'u32'     [LeadingSpace] Loc=&lt;front.c:3:22&gt;
+semi ';'             Loc=&lt;front.c:3:25&gt;
+identifier 'u32'     [StartOfLine]  Loc=&lt;front.c:5:1&gt;
+identifier 'compute' [LeadingSpace] Loc=&lt;front.c:5:5&gt;
+l_paren '('          Loc=&lt;front.c:5:12&gt;
+identifier 'u32'     Loc=&lt;front.c:5:13&gt;
+identifier 'raw'     [LeadingSpace] Loc=&lt;front.c:5:17&gt;
+r_paren ')'          Loc=&lt;front.c:5:20&gt;
+l_brace '{'          [StartOfLine]  Loc=&lt;front.c:6:1&gt;
+return 'return'      [StartOfLine] [LeadingSpace] Loc=&lt;front.c:7:5&gt;
+identifier 'raw'     [LeadingSpace] Loc=&lt;front.c:7:12&gt;
+star '*'             [LeadingSpace] Loc=&lt;front.c:7:16&gt;
+numeric_constant '3' [LeadingSpace] Loc=&lt;front.c:7:18&gt;
+plus '+'             [LeadingSpace] Loc=&lt;front.c:7:20&gt;
+numeric_constant '1' [LeadingSpace] Loc=&lt;front.c:7:22&gt;
+semi ';'             Loc=&lt;front.c:7:23&gt;
+r_brace '}'          [StartOfLine]  Loc=&lt;front.c:8:1&gt;
+eof ''               Loc=&lt;front.c:8:2&gt;</code></pre>
+<div class="note"><strong>看懂它</strong>：每个 token 有两样东西——<strong>种类</strong>（identifier/numeric_constant/star/plus…）和<strong>位置</strong>（哪一行哪一列，报错全靠它）。注意 <code>*</code> 和 <code>+</code> 都是独立的 token，词法分析阶段<strong>根本不知道</strong>它们之间谁优先级高——那是下一步的事。</div>
+
+<h2>4 · 动手② 语法分析：看到 AST</h2>
+<p>用 <code>-ast-dump</code> 让语法分析器把树画出来（已精简为 <code>compute</code> 函数）：</p>
+<pre><code>clang --target=arm-none-eabi -mcpu=cortex-m4 -mthumb \
+      -Xclang -ast-dump -fsyntax-only front.c</code></pre>
+<pre><code>`-FunctionDecl ... compute 'u32 (u32)'
+  |-ParmVarDecl ... raw 'u32':'unsigned int'
+  `-CompoundStmt ...
+    `-ReturnStmt ...
+      `-BinaryOperator ... '+'      <span class="cmt">← 最外层：加</span>
+        |-BinaryOperator ... '*'    <span class="cmt">← 里层：乘</span>
+        | |-ImplicitCastExpr ... &lt;LValueToRValue&gt;
+        | | `-DeclRefExpr ... 'raw' <span class="cmt">← 读变量 raw</span>
+        | `-ImplicitCastExpr ... &lt;IntegralCast&gt;
+        |   `-IntegerLiteral ... 3  <span class="cmt">← 常量 3</span>
+        `-ImplicitCastExpr ... &lt;IntegralCast&gt;
+          `-IntegerLiteral ... 1    <span class="cmt">← 常量 1</span></code></pre>
+<div class="warn"><strong>关键点：优先级在这里体现</strong>。看到 <code>*</code> 嵌在 <code>+</code> 的<strong>左子树</strong>里了吗？这就是"乘法先于加法"——不是靠任何运算规则，而是 AST 的<strong>树形嵌套结构</strong>直接决定了计算顺序：先算 <code>raw * 3</code>，再 <code>+ 1</code>。语法分析把优先级"物理化"成了树。</div>
+
+<h2>5 · 动手③ 代码生成：看到 LLVM IR（本课重点）</h2>
+<p>最后一步，遍历 AST 生成中间表示。用 <code>-emit-llvm</code> 让 clang 把 IR 直接存成 <code>.ll</code> 文本文件：</p>
+<pre><code>clang --target=arm-none-eabi -mcpu=cortex-m4 -mthumb \
+      -S -emit-llvm front.c -o front.ll</code></pre>
+<p>这是 <code>compute</code> 在 <code>-O0</code>（默认）下的 LLVM IR：</p>
+<pre><code>; ModuleID = 'front.c'
+target triple = "thumbv7em-unknown-none-eabi"     <span class="cmt">← 目标是 Cortex-M4</span>
+
+define dso_local i32 @compute(i32 noundef %0) #0 {
+  %2 = alloca i32, align 4       <span class="cmt">← 在栈上给局部变量腾 4 字节</span>
+  store i32 %0, ptr %2, align 4  <span class="cmt">← 参数 raw 存入栈</span>
+  %3 = load i32, ptr %2, align 4 <span class="cmt">← 再从栈读回</span>
+  %4 = mul i32 %3, 3             <span class="cmt">← raw * 3</span>
+  %5 = add i32 %4, 1             <span class="cmt">← + 1</span>
+  ret i32 %5                     <span class="cmt">← 返回</span>
+}</code></pre>
+
+<h3>读懂 LLVM IR 的 5 条规则</h3>
+<table>
+  <thead><tr><th>规则</th><th>示例</th><th>说明</th></tr></thead>
+  <tbody>
+    <tr><td><strong>三地址码</strong></td><td><code>%4 = mul i32 %3, 3</code></td><td>每条指令最多一个运算、两个操作数、一个结果，像"机器指令"一样简单</td></tr>
+    <tr><td><strong>类型前置</strong></td><td><code>i32</code>、<code>ptr</code></td><td>每个值和指令都写明类型：<code>i32</code>=32 位整数，<code>ptr</code>=指针</td></tr>
+    <tr><td><strong>虚拟寄存器 <code>%N</code></strong></td><td><code>%2 … %5</code></td><td>无限多个"虚拟寄存器"，不是真实硬件寄存器，后端再分配</td></tr>
+    <tr><td><strong>SSA 形式</strong></td><td><code>%3</code> 只被赋值一次</td><td>每个 <code>%N</code> 只定义一次、只读不写，让优化器好分析</td></tr>
+    <tr><td><strong>alloca/store/load</strong></td><td><code>alloca → store → load</code></td><td>-O0 时把 C 局部变量"忠实地"建模成栈内存（因为 C 变量可被取地址）</td></tr>
+  </tbody>
+</table>
+
+<div class="note"><strong>看到重点了吗</strong>：IR 里乘法还是 <code>mul</code>！它<strong>与目标机无关</strong>。第 1 课汇编里的 <code>add.w r0,r0,r0,lsl #1</code>（把 <code>*3</code> 变成移位+加法）在 IR 阶段<strong>还不存在</strong>——那是后端按 Cortex-M 的指令代价才做的。这就是"中间表示"的意义：先把 C 变成简洁、平台无关、可优化的形式。</div>
+
+<h3>彩蛋预告：<code>-O2</code> 的 IR</h3>
+<pre><code>clang --target=arm-none-eabi -mcpu=cortex-m4 -mthumb -O2 -S -emit-llvm front.c</code></pre>
+<pre><code>define dso_local noundef i32 @compute(i32 noundef %0) #0 {
+  %2 = mul i32 %0, 3
+  %3 = add i32 %2, 1
+  ret i32 %3
+}</code></pre>
+<p>优化器把 <code>alloca/store/load</code> 全删了（那是多余的栈往返），直接算。这一课的"优化器在做什么"，留到 <strong>第 3 课</strong>拆解。</p>
+
+<h2>6 · GCC 对照：GENERIC 与 GIMPLE</h2>
+<p>GCC 的前端也走"词法→语法→IR"，只是中间表示的名字不同：</p>
+<table>
+  <thead><tr><th></th><th>Clang / armclang</th><th>GCC</th></tr></thead>
+  <tbody>
+    <tr><td>语法树</td><td>Clang AST</td><td>GENERIC（树）</td></tr>
+    <tr><td>中间表示</td><td>LLVM IR</td><td>GIMPLE（再降级一层，接近三地址码）</td></tr>
+    <tr><td>查看</td><td><code>-S -emit-llvm</code> / <code>-ast-dump</code></td><td><code>-fdump-tree-original</code> / <code>-fdump-tree-gimple</code></td></tr>
+  </tbody>
+</table>
+<div class="tip"><strong>一句话</strong>：无论 GCC 还是 Clang，前端都做"文本 → 树 → 中间表示"三件事，只是给中间表示起的名字不同。你只需精通一种，另一种看一眼就懂。</div>
+
+<h2>7 · 精读推荐</h2>
+<ul>
+  <li><strong>必读</strong>：<a href="https://llvm.org/docs/LangRef.html">LLVM Language Reference Manual</a> —— LLVM IR 的权威语法手册（很长，只读"Introduction"和"Abstract"两节即可）。</li>
+  <li><strong>中文对照</strong>：《程序员的自我修养》第 2 章"编译的过程"一节，讲了 GCC 里词法/语法/语义分析 + GIMPLE/RTL 的概貌。</li>
+  <li><strong>随手玩</strong>：<a href="https://godbolt.org/">Compiler Explorer</a> 选 <code>ARM clang</code>，打开右上角 filter 里的 "LLVM IR" 选项，就能边写边看 IR 和汇编的对照。</li>
+</ul>
+
+<h2>8 · 小测验（凭记忆回答）</h2>
+<div class="quiz">
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q1</p>
+    <p class="qtext">clang 把源码切成一个个 token（记号）的阶段叫什么？</p>
+    <div class="choices">
+      <button class="choice">A. 词法分析阶段</button>
+      <button class="choice">B. 语法分析阶段</button>
+      <button class="choice">C. 语义分析阶段</button>
+      <button class="choice">D. 代码生成阶段</button>
+    </div>
+    <p class="feedback">A。词法分析只负责"切 token、认种类"，完全不管语法。语法分析才把它们组装成树。</p>
+  </div>
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q2</p>
+    <p class="qtext"><code>raw * 3 + 1</code> 经过语法分析后，变成什么？</p>
+    <div class="choices">
+      <button class="choice">A. 一串线性文本</button>
+      <button class="choice">B. 一棵树形结构</button>
+      <button class="choice">C. 一段汇编代码</button>
+      <button class="choice">D. 一个内存地址</button>
+    </div>
+    <p class="feedback">B。AST 是树：<code>*</code> 嵌在 <code>+</code> 的左子树里，靠树形结构体现"乘法先算"的优先级。</p>
+  </div>
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q3</p>
+    <p class="qtext">LLVM IR 里的 <code>%2</code>、<code>%3</code> 这类名字代表什么？</p>
+    <div class="choices">
+      <button class="choice">A. 一个物理寄存器</button>
+      <button class="choice">B. 一个虚拟寄存器</button>
+      <button class="choice">C. 一个栈内存地址</button>
+      <button class="choice">D. 一个函数的名字</button>
+    </div>
+    <p class="feedback">B。它们是无限多个"虚拟寄存器"（SSA 名字，每个只赋值一次），具体映射到 r0-r15 还是压栈，由后端寄存器分配决定。</p>
+  </div>
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q4</p>
+    <p class="qtext">为什么 IR 里是 <code>mul</code>，到 ARM 汇编却变成移位+加法？</p>
+    <div class="choices">
+      <button class="choice">A. 因为 IR 上不做乘法</button>
+      <button class="choice">B. 因为后端按代价优化</button>
+      <button class="choice">C. 因为编译器存在缺陷</button>
+      <button class="choice">D. 因为 C 语言没有乘法</button>
+    </div>
+    <p class="feedback">B。IR 是平台无关的，乘法就是乘法；是后端（下一课讲）发现 Cortex-M 上移位+加法比乘法便宜，才做了强度削减。</p>
+  </div>
+
+  <button class="reset">重做本测验</button>
+</div>
+
+<h2>9 · 下一步</h2>
+<ul>
+  <li><strong>动手任务</strong>：在 <code>labs/0002</code> 重跑三个命令（<code>-dump-tokens</code>、<code>-ast-dump</code>、<code>-S -emit-llvm</code>），把 <code>front.c</code> 改一改（比如加一个 <code>if</code> 或局部变量），看看 IR 里会出现什么新指令。</li>
+  <li><strong>下一课预告</strong>：0003 · 优化器在做什么——为什么 <code>-O2</code> 能把 <code>alloca/store/load</code> 全删掉？常见优化 pass 逐个看。</li>
+</ul>
+
+<div class="note"><strong>向老师提问</strong>：例如"<code>alloca</code> 到底是什么"、"SSA 为什么能让优化变简单"，直接问我（Copilot）。也可以随时让我"做第 3 课"。</div>
+
+<footer>
+  <p><a href="00-索引.html">课程索引</a> · <a href="0001-编译之旅总览.html">上一课</a> · <a href="../reference/01-编译流水线地图.html">流水线地图</a> · <a href="../reference/02-术语表.html">术语表</a> · 动手代码在 <code>labs/0002/</code></p>
+</footer>
+
+</body>
+</html>

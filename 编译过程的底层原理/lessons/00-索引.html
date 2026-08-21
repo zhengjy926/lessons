@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>编译过程底层 · 课程索引</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Teaching Workspace · 课程索引</p>
+  <h1>编译过程的底层原理（嵌入式视角）</h1>
+  <p class="sub">使命：把"编译"从黑盒变成透明工具——看懂 <code>-O2</code>、读懂 ELF 与 map、科学地优化嵌入式构建。</p>
+</header>
+
+<h2>课程 Lessons</h2>
+<ul>
+  <li><a href="0001-编译之旅总览.html"><strong>0001 · 编译之旅总览：从 .c 到 .elf</strong></a> —— 四阶段地图 + 亲手拆开黑盒（已完成）</li>
+  <li><a href="0002-编译器的前端：从文本到中间表示.html"><strong>0002 · 编译器的前端：从文本到中间表示</strong></a> —— 词法/语法/AST/LLVM IR（已完成）</li>
+  <li><a href="0003-优化器在做什么.html"><strong>0003 · 优化器在做什么</strong></a> —— -O 级别差异、常见优化 pass、UB 与 volatile（已完成）</li>
+  <li><a href="0004-后端：从IR到ARM指令.html"><strong>0004 · 后端：从 IR 到 ARM 指令</strong></a> —— 指令选择/寄存器分配/AAPCS 栈帧/尾调用（已完成）</li>
+  <li><a href="0005-ELF目标文件解剖.html"><strong>0005 · ELF 目标文件解剖</strong></a> —— section/符号表/字符串表/重定位/UND 符号（已完成）</li>
+  <li><a href="0006-链接与链接脚本.html"><strong>0006 · 链接与链接脚本</strong></a> —— .ld、内存布局、map 文件、--gc-sections、向量表（已完成）</li>
+  <li><a href="0007-从ELF到烧录文件：objcopy出bin和hex.html"><strong>0007 · 从 ELF 到烧录文件：objcopy 出 bin/hex</strong></a> —— bin/hex 本质、Intel HEX 格式、fromelf 对照（已完成 · 主线收官）</li>
+  <li><em>可选进阶：动态链接 / LTO / OTA 差分包</em>（按需补充）</li>
+</ul>
+
+<h2>参考 Reference</h2>
+<ul>
+  <li><a href="01-编译流水线地图.html">参考 01 · 编译流水线地图</a></li>
+  <li><a href="02-术语表.html">参考 02 · 术语表</a></li>
+</ul>
+
+<h2>动手 Lab</h2>
+<ul>
+  <li><code>labs/0001/</code> —— 第一课的示例工程（<code>main.c</code> + <code>linker.ld</code>），按课内命令亲手重跑一遍</li>
+</ul>
+
+<footer>
+  <p>使命与资源：<code>MISSION.md</code> · <code>RESOURCES.md</code> · 学习记录在 <code>learning-records/</code></p>
+</footer>
+
+</body>
+</html>

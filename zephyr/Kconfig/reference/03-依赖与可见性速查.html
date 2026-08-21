@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>参考 03 · 依赖与可见性速查</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Reference · 参考文档</p>
+  <h1>依赖与可见性速查</h1>
+  <p class="sub">depends on 怎么写、表达式怎么组合、依赖怎么继承、怎么判断一个符号可不可见。排查"选项灰了/不见了"时先查这一页。</p>
+  <p class="meta">配套课程：<a href="../lessons/0003-依赖与可见性.html">第 3 课 · 依赖与可见性</a> · 上游文档：<a href="https://www.kernel.org/doc/html/latest/kbuild/kconfig-language.html">kconfig-language · Menu dependencies</a></p>
+</header>
+
+<h2>一句话本质</h2>
+<blockquote>
+  <code>depends on &lt;expr&gt;</code> 是符号的<strong>前提条件</strong>：条件不满足时，符号<strong>不可见</strong>、不产生配置输出、且你在 <code>prj.conf</code> 里的赋值<strong>无效</strong>（会收到警告）。它是 Kconfig 防止"非法配置"的核心机制。
+</blockquote>
+
+<h2>依赖表达式语法</h2>
+<pre><code><span class="cmt"># 单个符号</span>
+depends on GPIO
+
+<span class="cmt"># 逻辑与 / 或 / 非（! 优先级最高，其次 &&，再次 ||）</span>
+depends on A &amp;&amp; B        <span class="cmt"># A 和 B 都要满足</span>
+depends on A || B        <span class="cmt"># A 或 B 满足即可</span>
+depends on !A            <span class="cmt"># A 不满足时可见</span>
+depends on (A || B) &amp;&amp; C  <span class="cmt"># 用括号改变优先级</span>
+
+<span class="cmt"># 数值比较（int/hex 符号可用）</span>
+depends on MY_SIZE &gt; 100
+depends on MY_LEVEL &gt;= 2</code></pre>
+<p>写多个 <code>depends on</code> 等价于用 <code>&amp;&amp;</code> 连起来：</p>
+<pre><code>depends on A
+depends on B
+<span class="cmt"># 等价于 depends on A &amp;&amp; B</span></code></pre>
+
+<h2>可见性的完整判定</h2>
+<p>一个符号在 menuconfig 里可见、且能被设置，需要<strong>同时满足两个条件</strong>：</p>
+<div class="pipeline">
+  <div class="pipe-stage">
+    <div class="st">条件① 有 prompt</div>
+    <div class="io">类型后有 "提示文本"</div>
+    <div class="tool">第 2 课：可见符号</div>
+  </div>
+  <div class="pipe-arrow">&amp;&amp;</div>
+  <div class="pipe-stage">
+    <div class="st">条件② 依赖满足</div>
+    <div class="io">depends on 表达式为真</div>
+    <div class="tool">本课</div>
+  </div>
+  <div class="pipe-arrow">=</div>
+  <div class="pipe-stage">
+    <div class="st">可见 + 可设置</div>
+    <div class="io">menuconfig 显示、prj.conf 赋值有效</div>
+    <div class="tool">缺一不可</div>
+  </div>
+</div>
+<table>
+  <thead>
+    <tr><th>有 prompt？</th><th>依赖满足？</th><th>结果</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>✓</td><td>✓</td><td>可见、可设置</td></tr>
+    <tr><td>✓</td><td>✗</td><td>隐藏（看不到、赋值无效 + 警告）</td></tr>
+    <tr><td>✗</td><td>—</td><td>不可见符号（永远不可设置，见第 2 课）</td></tr>
+  </tbody>
+</table>
+
+<h2>依赖的继承（传播）</h2>
+<p>Kconfig 会把依赖"传播"到结构块里的每个符号：</p>
+<pre><code><span class="cmt"># if ... endif：块内每个符号都额外获得 depends on GPIO</span>
+if GPIO
+config MY_LED
+    bool "My LED"
+config MY_SENSOR
+    bool "My sensor"
+endif
+
+<span class="cmt"># menu ... endmenu：菜单内所有条目继承菜单的依赖</span>
+menu "My features"
+    depends on MY_DRIVER
+config MY_FEATURE_A
+    bool "Feature A"
+endmenu</code></pre>
+<p>等价于：</p>
+<pre><code>config MY_LED
+    bool "My LED"
+    depends on GPIO
+config MY_SENSOR
+    bool "My sensor"
+    depends on GPIO
+config MY_FEATURE_A
+    bool "Feature A"
+    depends on MY_DRIVER</code></pre>
+<p><strong>父子关系</strong>：一个符号依赖另一个、且紧随其后定义时，menuconfig 里会显示为缩进的子项；父为 <code>n</code> 时子项自动隐藏。</p>
+
+<h2>排查清单："我写了 CONFIG_X=y 却没生效"</h2>
+<ol>
+  <li><strong>符号存在吗</strong>？——去 <a href="https://docs.zephyrproject.org/latest/kconfig.html">Kconfig 搜索页</a> 搜 <code>CONFIG_X</code>（第 1 课）。</li>
+  <li><strong>是可见符号吗</strong>？——有没有 prompt（第 2 课）。</li>
+  <li><strong>依赖满足吗</strong>？——看它的 <code>depends on</code>；在 menuconfig 里选中按 <code>?</code> 查看符号信息里的 "Dependencies" / "Included via"。</li>
+  <li>以上都过了，再看是不是被 <code>select</code> / 默认值 / 合并顺序覆盖（第 4、5 课）。</li>
+</ol>
+
+<h2>相关术语</h2>
+<table>
+  <thead>
+    <tr><th>术语</th><th>含义</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>依赖 depends on</td><td>符号可见且合法的前提条件</td></tr>
+    <tr><td>表达式 expr</td><td><code>&amp;&amp; / || / ! / 比较 / 括号</code> 组合的条件</td></tr>
+    <tr><td>依赖继承</td><td><code>if</code> / <code>menu</code> 把依赖加到块内每个条目</td></tr>
+    <tr><td>父子条目</td><td>依赖关系让子项在 menuconfig 里缩进显示在父项之下</td></tr>
+  </tbody>
+</table>
+
+<footer>Kconfig 教学工作区 · 参考文档 03 · 数据来源：<a href="https://www.kernel.org/doc/html/latest/kbuild/kconfig-language.html">kconfig-language</a>、<a href="https://docs.zephyrproject.org/latest/build/kconfig/tips.html">Kconfig Tips</a></footer>
+
+</body>
+</html>

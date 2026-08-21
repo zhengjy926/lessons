@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 4 课 · 后端：从 IR 到 ARM 指令</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0004 · 编译过程的底层原理</p>
+  <h1>后端：从 IR 到 ARM 指令</h1>
+  <p class="sub">平台无关的 LLVM IR 是怎么变成 Cortex-M 的 Thumb-2 指令的？本课讲清指令选择、寄存器分配、AAPCS 调用约定和栈帧。</p>
+  <p class="meta">预计 30 分钟 · 需要终端 · 前置：<a href="0003-优化器在做什么.html">第 3 课</a> · 术语见 <a href="../reference/02-术语表.html">术语表</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：你能看懂任何一段 Cortex-M 汇编的"骨架"——知道参数怎么进来、返回值在哪、栈帧怎么搭、为什么有的函数一进来就 <code>push</code>、尾递归为什么能变循环。这是读懂 <code>objdump</code> 反汇编和调试器栈回溯的基础。</div>
+
+<h2>1 · 回顾：本课进入"后端"，解开第 3 课的悬念</h2>
+<div class="pipeline">
+  <div class="pipe-stage"><div class="st">前端</div><div class="io">.i → LLVM IR</div><div class="tool">第 2 课</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">中端</div><div class="io">IR → IR'</div><div class="tool">第 3 课</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">后端</div><div class="io">IR' → ARM 汇编</div><div class="tool"><strong>本课主角</strong></div></div>
+</div>
+<p>第 3 课我们看到了 <code>main</code> 被优化成一条 <code>movs r0, #121</code>。现在问那个"理所当然"的问题：<strong>为什么是 <code>r0</code>？121 为什么不放内存里？</strong>答案藏在后端 + AAPCS 里。</p>
+
+<h2>2 · 后端要回答的四个问题</h2>
+<p>IR 是平台无关的（有无限多个 <code>%N</code> 虚拟寄存器、<code>mul</code> 就是 <code>mul</code>）。而真实 CPU 只有 16 个寄存器、一套具体指令集、一套调用约定。后端就是"翻译官"，回答四个问题：</p>
+<table>
+  <thead><tr><th>问题</th><th>名称</th><th>本质</th></tr></thead>
+  <tbody>
+    <tr><td>这条 IR 指令用哪条 ARM 指令？</td><td><strong>指令选择</strong></td><td>IR 与指令集之间没有一一对应，要选"最划算"的</td></tr>
+    <tr><td>这个值放哪个寄存器？</td><td><strong>寄存器分配</strong></td><td>把 <code>%N</code> 映射到 r0-r15，不够就溢出到栈</td></tr>
+    <tr><td>函数参数/返回值怎么传？</td><td><strong>调用约定 (AAPCS)</strong></td><td>谁负责保存哪些寄存器，是编译器和汇编器共同遵守的"合同"</td></tr>
+    <tr><td>栈怎么用？</td><td><strong>栈帧</strong></td><td>SP/LR 的管理、局部变量放哪、函数返回怎么跳</td></tr>
+  </tbody>
+</table>
+<div class="note"><strong>为什么 <code>movs r0, #121</code></strong>：AAPCS 规定 32 位函数返回值放 <code>r0</code>。编译器把常数 121 直接"塞"进返回寄存器，连内存都省了。就这么简单，而这个"简单"建立在整套调用约定上。</div>
+
+<h2>3 · AAPCS：Cortex-M 的"传参合同"</h2>
+<p><strong>AAPCS</strong>（Procedure Call Standard for the Arm Architecture）是 Arm 官方的调用约定——所有编译器（gcc、clang、armclang）生成的代码都遵守它，这样不同工具链的代码才能互相调用。核心规则：</p>
+<table>
+  <thead><tr><th>寄存器</th><th>别名</th><th>AAPCS 用途</th><th>谁负责保存</th></tr></thead>
+  <tbody>
+    <tr><td>r0-r3</td><td>—</td><td>参数 1-4 与返回值（32 位返回值在 r0）</td><td><strong>调用者</strong>（caller-saved）</td></tr>
+    <tr><td>r4-r11</td><td>—</td><td>局部变量等通用用途</td><td><strong>被调用者</strong>（callee-saved，用了就要 push/pop）</td></tr>
+    <tr><td>r12</td><td>IP</td><td>过程内临时暂存</td><td>自由使用</td></tr>
+    <tr><td>r13</td><td>SP</td><td>栈指针</td><td>—</td></tr>
+    <tr><td>r14</td><td>LR</td><td>返回地址（bl 时写入）</td><td>—</td></tr>
+    <tr><td>r15</td><td>PC</td><td>程序计数器</td><td>—</td></tr>
+  </tbody>
+</table>
+<p>权威出处：<a href="https://developer.arm.com/documentation/ihi0042">Procedure Call Standard for the Arm Architecture (AAPCS)</a>。你手上 clang 生成的代码就是按它来的。</p>
+
+<h2>4 · 动手①：AAPCS 参数传递——第 5 个参数去哪了？</h2>
+<p>看 <code>labs/0004/back.c</code> 的 <code>add5</code>（5 个参数）：</p>
+<pre><code><span class="cmt">// labs/0004/back.c</span>
+int add5(int a, int b, int c, int d, int e) {
+    return a + b + c + d + e;
+}</code></pre>
+<p>先看它的 <code>-O2</code> IR（平台无关，全是虚拟寄存器）：</p>
+<pre><code>define i32 @add5(i32 %0, i32 %1, i32 %2, i32 %3, i32 %4) {
+  %6 = add i32 %1, %0
+  %7 = add i32 %6, %2
+  %8 = add i32 %7, %3
+  %9 = add i32 %8, %4
+  ret i32 %9
+}</code></pre>
+<p>再看同一函数的 ARM 汇编（注意第 5 个参数）：</p>
+<pre><code>clang --target=arm-none-eabi -mcpu=cortex-m4 -mthumb -O2 -S back.c</code></pre>
+<pre><code>add5:
+        add     r0, r1        <span class="cmt">@ %6 = %1 + %0   → r0 = r1 + r0</span>
+        ldr.w   r12, [sp]     <span class="hl">@ %4（参数 e）从栈顶取到 r12！</span>
+        add     r0, r2        <span class="cmt">@ %7 = %6 + %2   → + r2</span>
+        add     r0, r3        <span class="cmt">@ %8 = %7 + %3   → + r3</span>
+        add     r0, r12       <span class="cmt">@ %9 = %8 + %4   → + 栈参数</span>
+        bx      lr            <span class="cmt">@ 返回，返回值在 r0</span></code></pre>
+<div class="warn"><strong>核心</strong>：a、b、c、d 走 <code>r0-r3</code>，第 5 个参数 <code>e</code> <strong>被调用者压到栈上</strong>，函数里用 <code>ldr r12, [sp]</code> 取回。这是 AAPCS 的硬性规定——r0-r3 只有 4 个，参数超过 4 个就走栈。你写 <code>printf("...", a, b, c, d, e)</code> 时第 5 个实参就是这么传的。</div>
+
+<h2>5 · 动手②：寄存器分配——<code>%N</code> 变成谁？</h2>
+<p>把上面 IR 和汇编并排看映射关系：</p>
+<table>
+  <thead><tr><th>IR 虚拟寄存器</th><th>汇编物理位置</th><th>说明</th></tr></thead>
+  <tbody>
+    <tr><td><code>%0</code>（参数 a）</td><td><code>r0</code></td><td>AAPCS：第 1 参数进 r0</td></tr>
+    <tr><td><code>%1</code>（参数 b）</td><td><code>r1</code></td><td>第 2 参数进 r1</td></tr>
+    <tr><td><code>%2</code> / <code>%3</code></td><td><code>r2</code> / <code>r3</code></td><td>第 3、4 参数</td></tr>
+    <tr><td><code>%4</code>（参数 e）</td><td><strong>栈 <code>[sp]</code></strong></td><td>第 5 参数：寄存器满了，溢出到栈</td></tr>
+    <tr><td><code>%6</code> … <code>%9</code>（中间结果）</td><td>复用 <code>r0</code></td><td>旧值不再需要，就重用同一个物理寄存器</td></tr>
+  </tbody>
+</table>
+<div class="note"><strong>寄存器分配的本质</strong>：后端把无限多个虚拟寄存器"挤"进 16 个物理寄存器。挤得下就都在寄存器里（快）；挤不下（比如局部变量太多、或 -O0 图省事）就把溢出的放栈上。这就是为什么 <code>-O0</code> 的代码满是 <code>str/ldr [sp,...]</code>——-O0 直接放弃寄存器分配，全部变量放栈。</div>
+
+<h2>6 · 动手③：栈帧——同一个函数，两种命运</h2>
+<p>看 <code>caller</code>。它调用 <code>add5</code> 且有自己的局部变量 <code>local</code>，是展示栈帧的绝佳例子。</p>
+
+<h3>-O0：教科书式的栈帧</h3>
+<pre><code>caller:
+        push    {r7, lr}      <span class="cmt">@ 保存帧指针 r7 + 返回地址 lr（因为下面要 bl）</span>
+        sub     sp, #16       <span class="cmt">@ 分配 16 字节栈空间（放局部变量 + 第5参数）</span>
+        str     r0, [sp, #12] <span class="cmt">@ 参数 x 暂存到栈</span>
+        ldr     r0, [sp, #12]
+        lsls    r0, r0, #1    <span class="cmt">@ local = x * 2</span>
+        str     r0, [sp, #8]  <span class="cmt">@ local 存栈（-O0 变量都在栈上）</span>
+        ldr     r0, [sp, #8]
+        mov     r2, sp
+        movs    r1, #4
+        str     r1, [r2]      <span class="hl">@ 第 5 参数 e=4 压到栈顶</span>
+        movs    r1, #1        <span class="cmt">@ b=1 → r1</span>
+        movs    r2, #2        <span class="cmt">@ c=2 → r2</span>
+        movs    r3, #3        <span class="cmt">@ d=3 → r3（a 已在 r0）</span>
+        bl      add5          <span class="cmt">@ 调用：lr 被写为返回地址</span>
+        ldr     r1, [sp, #8]  <span class="cmt">@ 取回 local</span>
+        add     r0, r1        <span class="cmt">@ 结果 + local</span>
+        add     sp, #16       <span class="cmt">@ 收回栈空间</span>
+        pop     {r7, pc}      <span class="cmt">@ 恢复 r7；pc ← lr，即"跳回调用者"</span></code></pre>
+<p>逐行都能对上：<strong>函数头</strong>（push 保存现场 + sub 开栈）、<strong>函数体</strong>（参数/局部变量用栈）、<strong>函数尾</strong>（add 收栈 + pop 恢复并返回）。注意 <code>pop {r7, pc}</code> 这一招——把 LR 里存的返回地址直接放进 PC，等于"跳回去"。这是 Thumb 的惯用法。</p>
+
+<h3>-O2：栈帧直接消失</h3>
+<pre><code>caller:
+        movs    r1, #10
+        add.w   r0, r1, r0, lsl #2    <span class="cmt">@ r0 = (x&lt;&lt;2) + 10 = 4x + 10</span>
+        bx      lr</code></pre>
+<p>第 3 课的优化器把 <code>add5(local,1,2,3,4)</code> 内联 + 常量折叠了：结果 = <code>local+1+2+3+4 = local+10</code>，再加 <code>local</code> = <code>2·local+10 = 4x+10</code>。<strong>没有 push、没有栈、没有 bl</strong>——栈帧被优化器"优化没了"。</p>
+<div class="warn"><strong>重要</strong>：栈帧不是"每次调用都有"。它是<strong>必要时才有</strong>的（要保存 lr、有局部变量、-O0 等）。所以读反汇编时，看到 <code>push</code> 别慌，对照上面"头/体/尾"三件套看就行。</div>
+
+<h2>7 · 动手④：尾调用优化——递归怎么变循环</h2>
+<p><code>fact_tail(n, acc)</code> 的返回语句是 <code>return fact_tail(n-1, acc*n)</code>——函数末尾的调用，结果直接返回。看它的 <code>-O2</code> 汇编（节选）：</p>
+<pre><code>fact_tail:
+        mov     r2, r0
+        cmp     r0, #0
+        mov     r0, r1
+        beq     .LBB2_7        <span class="cmt">@ n==0 就结束</span>
+        ...
+        subs    r1, r2, #1     <span class="cmt">@ 更新 n</span>
+        mul     r0, r2, r0     <span class="cmt">@ 更新 acc</span>
+        ...
+        b       .LBB2_5        <span class="hl">@ b 而不是 bl！循环回去</span></code></pre>
+<div class="warn"><strong>看重点</strong>：整个函数里<strong>没有一个 <code>bl</code> 递归调用</strong>，全是 <code>b</code>（分支）——递归被改造成了循环。因为"尾调用"不需要保留当前栈帧（调用完直接返回），编译器就把"调用"换成"跳回函数开头 + 更新参数寄存器"。这就是<strong>尾调用优化</strong>。想让它生效，递归调用必须是函数的<strong>最后一条语句</strong>。</div>
+
+<h2>8 · 一点补充：ARM vs Thumb</h2>
+<p>Cortex-M 只支持 <strong>Thumb-2</strong>（16/32 位混合指令集，代码密度高）。所以我们看到的是 <code>add</code>/<code>sub</code>/<code>lsls</code> 这类 Thumb 指令，且常带 <code>.s</code> 后缀（影响标志位）或 <code>w</code> 后缀（32 位宽）。这些是 ARM 指令集的细节，你手上的 clang <code>-mcpu=cortex-m4 -mthumb</code> 已经帮你选好了。想深入指令语义，见 <a href="https://azeria-labs.com/">Azeria Labs</a> 的 ARM 汇编教程（你在 <a href="../reference/02-术语表.html">术语表</a> 里也见过）。</p>
+
+<h2>9 · 精读推荐</h2>
+<ul>
+  <li><strong>必读</strong>：<a href="https://developer.arm.com/documentation/ihi0042">AAPCS (Procedure Call Standard for the Arm Architecture)</a> —— 只读前面讲参数/寄存器/栈的部分，本课的"合同"原文。</li>
+  <li><strong>理解栈回溯</strong>：<a href="https://eli.thegreenplace.net/2011/02/07/how-debuggers-work-part-3-debugging-information/">How debuggers work: Part 3 — Debugging information（Eli Bendersky）</a> —— 调试器怎么靠栈帧信息重建调用栈。</li>
+  <li><strong>随手玩</strong>：<a href="https://godbolt.org/">Compiler Explorer</a> 选 <code>ARM GCC</code>/<code>ARM clang</code>，勾选 "Demangle" 看函数；加 <code>-fno-omit-frame-pointer</code> 观察帧指针出现/消失。</li>
+</ul>
+
+<h2>10 · 小测验（凭记忆回答）</h2>
+<div class="quiz">
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q1</p>
+    <p class="qtext">按 AAPCS，函数的第 5 个参数会放在哪里？</p>
+    <div class="choices">
+      <button class="choice">A. 寄存器 r0 里面</button>
+      <button class="choice">B. 在调用者的栈上</button>
+      <button class="choice">C. 全局变量的区域</button>
+      <button class="choice">D. 链接脚本的位置</button>
+    </div>
+    <p class="feedback">B。r0-r3 只有 4 个，放不下第 5 个；AAPCS 规定第 5 个及以后的参数由调用者压栈，函数内用 ldr [sp] 取回（add5 的 ldr.w r12,[sp]）。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q2</p>
+    <p class="qtext">函数返回 32 位整数值时，返回值放在哪个寄存器？</p>
+    <div class="choices">
+      <button class="choice">A. 寄存器 r0 中</button>
+      <button class="choice">B. 寄存器 sp 中</button>
+      <button class="choice">C. 寄存器 lr 中</button>
+      <button class="choice">D. 寄存器 pc 中</button>
+    </div>
+    <p class="feedback">A。AAPCS：32 位返回值在 r0。所以第 3 课 main 折叠后是 movs r0,#121——把 121 塞进"返回值寄存器"。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q3</p>
+    <p class="qtext">执行 <code>bl</code>（带链接跳转）指令时，返回地址被保存到哪里？</p>
+    <div class="choices">
+      <button class="choice">A. 到 lr 寄存器里</button>
+      <button class="choice">B. 到 sp 栈指针里</button>
+      <button class="choice">C. 到 r0 返回值里</button>
+      <button class="choice">D. 到链接脚本的地方</button>
+    </div>
+    <p class="feedback">A。bl 会把下一条指令地址写进 LR(r14)。被调函数想返回就 pop {pc}（=pc←lr）或 bx lr。所以调用别的函数的函数要先 push lr 保护它。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q4</p>
+    <p class="qtext">尾调用优化把递归变循环，靠的是什么前提？</p>
+    <div class="choices">
+      <button class="choice">A. 把调用放在函数末尾</button>
+      <button class="choice">B. 用寄存器传更多参数</button>
+      <button class="choice">C. 关掉优化级别的开关</button>
+      <button class="choice">D. 把局部变量放到全局</button>
+    </div>
+    <p class="feedback">A。只有"调用是最后一条语句、结果直接返回"时，编译器才能把 bl 换成 b、复用当前栈帧。fact_tail 正是这样，所以 -O2 后没有递归调用。</p>
+  </div>
+
+  <button class="reset">重做本测验</button>
+</div>
+
+<h2>11 · 下一步</h2>
+<ul>
+  <li><strong>动手任务</strong>：重跑 <code>labs/0004</code> 的 <code>-O0</code> 和 <code>-O2</code>，分别看 <code>caller</code> 的汇编；再写一个 6 参数的函数，数数第 5、6 个参数在栈里的位置（<code>[sp]</code>、<code>[sp,#4]</code>）。</li>
+  <li><strong>预告</strong>：0005 · ELF 目标文件解剖——回到第 1 课那个 <code>.o</code>，把 section/符号表/重定位逐字段读懂（<code>llvm-readelf</code> 全量展开）。</li>
+</ul>
+
+<div class="note"><strong>向老师提问</strong>：比如"caller-saved 和 callee-saved 到底谁保存"、"为什么用 r7 做帧指针"、"尾递归和尾调用区别"，直接问我（Copilot）。也可以让我"做第 5 课"。</div>
+
+<footer>
+  <p><a href="00-索引.html">课程索引</a> · <a href="0003-优化器在做什么.html">上一课</a> · <a href="../reference/01-编译流水线地图.html">流水线地图</a> · <a href="../reference/02-术语表.html">术语表</a> · 动手代码在 <code>labs/0004/</code></p>
+</footer>
+
+</body>
+</html>

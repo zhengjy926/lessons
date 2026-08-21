@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 6 课 · 链接与链接脚本</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0006 · 编译过程的底层原理（主线收官）</p>
+  <h1>链接与链接脚本</h1>
+  <p class="sub">链接器怎么"还账"：符号解析、section 合并、按 <code>.ld</code> 定址。用最小 STM32 工程看清向量表、map 文件与 <code>--gc-sections</code>。</p>
+  <p class="meta">预计 30 分钟 · 需要终端 · 前置：<a href="0005-ELF目标文件解剖.html">第 5 课</a> · 术语见 <a href="../reference/02-术语表.html">术语表</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：你能读懂任何一份 STM32 链接脚本和 map 文件——知道向量表为何必须放 Flash 开头、<code>.data</code> 为何"住两个地方"、<code>--gc-sections</code> 怎么帮你省 Flash、map 文件怎么定位"Flash 不够了"。这是本课程的收官之战。</div>
+
+<h2>1 · 回顾：链接 = 四阶段最后一步 = "还账"</h2>
+<div class="pipeline">
+  <div class="pipe-stage"><div class="st">① 预处理</div><div class="io">.c → .i</div><div class="tool">第 1 课</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">② 编译</div><div class="io">.i → .s</div><div class="tool">第 2~4 课</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">③ 汇编</div><div class="io">.s → .o</div><div class="tool">第 5 课</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">④ 链接</div><div class="io">.o → .elf</div><div class="tool"><strong>本课</strong></div></div>
+</div>
+<p>第 5 课结尾留了话：目标文件里满是"欠账"（<code>UND</code> 符号 + 重定位表）。链接器就是那个"还账的人"，它做四件事：</p>
+<table>
+  <thead><tr><th>#</th><th>动作</th><th>解决什么</th></tr></thead>
+  <tbody>
+    <tr><td>1</td><td><strong>符号解析</strong></td><td>把每个 <code>UND</code> 符号匹配到某个 .o 里的 <code>GLOBAL</code> 定义；找不到 → <code>undefined reference</code></td></tr>
+    <tr><td>2</td><td><strong>section 合并</strong></td><td>把所有 .o 的同名 section（.text/.data/.bss…）拼接成一个大 section</td></tr>
+    <tr><td>3</td><td><strong>定址</strong></td><td>按链接脚本 <code>.ld</code> 给每个 section 分配 Flash/RAM 地址</td></tr>
+    <tr><td>4</td><td><strong>填重定位</strong></td><td>用最终地址填掉重定位表的所有"欠账"→ 重定位表消失</td></tr>
+  </tbody>
+</table>
+
+<h2>2 · 动手①：一个真实的最小 STM32 工程</h2>
+<p>光讲不够。我们在 <code>labs/0006/</code> 搭一个能链接的"最小 STM32 工程"，三个文件：</p>
+<pre><code><span class="cmt">// labs/0006/main.c —— 应用代码</span>
+volatile unsigned int x;
+int main(void) { x = 42; return 0; }
+
+<span class="cmt">; labs/0006/startup.s —— 启动文件（向量表 + 复位入口）</span>
+    .section .isr_vector, "a", %progbits
+__isr_vector:
+    .word   __initial_sp        <span class="cmt">; 第 0 项：初始栈指针</span>
+    .word   Reset_Handler       <span class="cmt">; 第 1 项：复位后入口</span>
+    .section .text
+Reset_Handler:
+    bl      main
+1:  b       1b                  <span class="cmt">; main 返回就死循环</span>
+
+<span class="cmt">/* labs/0006/stm32_min.ld —— 链接脚本 */</span>
+ENTRY(Reset_Handler)
+MEMORY {
+  FLASH (rx)  : ORIGIN = 0x08000000, LENGTH = 64K
+  RAM   (rwx) : ORIGIN = 0x20000000, LENGTH = 20K
+}
+__initial_sp = ORIGIN(RAM) + LENGTH(RAM);
+SECTIONS {
+  .isr_vector : { KEEP(*(.isr_vector)) } &gt; FLASH
+  .text       : { *(.text*) *(.rodata*) } &gt; FLASH
+  .bss        : { *(.bss*) } &gt; RAM
+}</code></pre>
+<pre><code>clang --target=arm-none-eabi -mcpu=cortex-m4 -mthumb \
+      -nostdlib -T stm32_min.ld startup.o main.o \
+      -o app.elf -fuse-ld=lld -Wl,-Map=app.map</code></pre>
+<p>链接后看布局（<code>llvm-readelf -S</code>）：</p>
+<pre><code>[ 1] .isr_vector  PROGBITS  <span class="hl">08000000</span> ... A    <span class="cmt">← 向量表：Flash 最开头</span>
+[ 3] .text        PROGBITS  <span class="hl">08000018</span> ... AX   <span class="cmt">← 代码紧随其后</span>
+[ 4] .bss         NOBITS    <span class="hl">20000000</span> ... WA   <span class="cmt">← 未初始化数据 → RAM</span></code></pre>
+<p>再看向量表里到底放了什么（<code>llvm-readelf -x .isr_vector</code>）：</p>
+<pre><code>Hex dump of section '.isr_vector':
+0x08000000 <span class="hl">00500020 19000008</span></code></pre>
+<div class="warn"><strong>读懂这 8 个字节</strong>（小端序，按字读）：
+<ul>
+  <li><code>0x20005000</code> = <strong>初始栈指针</strong> = RAM 顶（0x20000000 + 20K），来自链接脚本算出的 <code>__initial_sp</code>。CPU 复位后先把 SP 设成它。</li>
+  <li><code>0x08000019</code> = <strong>Reset_Handler 地址</strong>（.text 在 0x08000018，函数在 0x08000019 是 <strong>0x18 | 1</strong>）——最低位为 1 表示"Thumb 模式"，Cortex-M 要求所有跳转目标都要带这个位。</li>
+</ul>
+这就是为什么 STM32 的 <code>startup_xxx.s</code> + <code>.ld</code> 必须配合：向量表是硬件（NVIC）上电就读取的，它的每个字都必须填对。</div>
+
+<h2>3 · 动手②：链接脚本 .ld 逐行解剖</h2>
+<table>
+  <thead><tr><th>片段</th><th>含义</th></tr></thead>
+  <tbody>
+    <tr><td><code>ENTRY(Reset_Handler)</code></td><td>指定入口符号（map/调试器用它找程序起点）</td></tr>
+    <tr><td><code>MEMORY { FLASH … RAM … }</code></td><td>声明物理内存区：名字、属性（rx/rwx）、起始地址、大小</td></tr>
+    <tr><td><code>__initial_sp = ORIGIN(RAM) + LENGTH(RAM)</code></td><td>定义一个"计算符号"：栈顶 = RAM 最高地址（向下生长）</td></tr>
+    <tr><td><code>.isr_vector : { KEEP(*(.isr_vector)) } &gt; FLASH</code></td><td>把各 .o 的 .isr_vector 合并，放到 FLASH。<strong>KEEP()</strong> = 即使没被引用也保留（给 gc-sections 看的"钉子"）</td></tr>
+    <tr><td><code>.text : { *(.text*) *(.rodata*) } &gt; FLASH</code></td><td>所有代码+只读数据合并进 FLASH。<code>*(.text*)</code> 的 <code>*</code> 会匹配 .text 和 .text.xxx（function-sections 产物）</td></tr>
+    <tr><td><code>.bss : { *(.bss*) } &gt; RAM</code></td><td>未初始化数据放 RAM（NOBITS，不占 Flash）</td></tr>
+  </tbody>
+</table>
+<div class="note"><strong>真实工程还多两样</strong>：① <code>.data</code> 段——已初始化的全局变量"住两个地方"：<strong>初始值在 Flash（LMA）</strong>，运行时拷到 <strong>RAM（VMA）</strong>，启动代码负责搬（这就是 startup 里那段循环拷贝）；② 堆/栈区域与 <code>_estack</code> 等符号。你现在看到的最简版是理解这些的地基。</div>
+
+<h2>4 · 动手③：map 文件——链接器的"施工清单"</h2>
+<p>链接时加 <code>-Wl,-Map=app.map</code> 生成 map 文件。它记录每个段和符号的<strong>最终地址与大小</strong>：</p>
+<pre><code>__initial_sp = ORIGIN(RAM) + LENGTH(RAM)
+ 8000000  8000000        8     1  .isr_vector
+ 8000000  8000000        0     1    __isr_vector
+ 8000019  8000019        0     1    Reset_Handler
+ 8000021  8000021       16     1  main
+20000000 20000000        4     1  x</code></pre>
+<p>（列 = 加载地址 / 运行地址 / 大小 / 对齐）</p>
+<div class="warn"><strong>嵌入式日常</strong>：<code>Flash 不够了</code>、<code>region 'FLASH' overflowed</code> 这类报错 + 排查，靠的就是 map 文件——看哪个 section 占了多少、哪个符号最肥。你要做固件体积优化，第一件事就是开 map 文件。</div>
+
+<h2>5 · 动手④：<code>--gc-sections</code>——剪掉没用的代码</h2>
+<p>链接器默认按 <strong>section 粒度</strong>处理：只要 .text 里有任何一个被引用的符号，整个 .text 都保留。所以"没人调用的函数"也会进固件。组合拳能解决：</p>
+<pre><code>clang -O2 -ffunction-sections -fdata-sections -c gc.c   <span class="cmt"># 每个函数/数据独立成 section</span>
+clang ... -Wl,--gc-sections ...                          <span class="cmt"># 链接时做可达性分析</span></code></pre>
+<p>真实对比（<code>labs/0006/gc.c</code>：<code>used_func</code> 被 main 调用，<code>unused_func</code> 没人调用）：</p>
+<pre><code>普通链接:   text = 48 字节    <span class="cmt">unused_func 还在（0x08000004）</span>
+--gc-sections: text = 20 字节  <span class="cmt">unused_func 被删除，main 内联了 used_func</span></code></pre>
+<div class="tip"><strong>嵌入式黄金组合（记下来）</strong>：<code>-Os -ffunction-sections -fdata-sections</code> + 链接 <code>--gc-sections</code>。这是几乎所有量产固件默认的减体积三件套。注意向量表/中断处理函数要用 <code>KEEP()</code> 保护，否则可能被误删。</div>
+
+<h2>6 · 收官：从 .c 到 .elf 的完整旅程</h2>
+<p>现在六课全部学完，把整个旅程串起来：</p>
+<div class="pipeline">
+  <div class="pipe-stage"><div class="st">预处理</div><div class="io">文本替换</div><div class="tool">第 1 课</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">前端</div><div class="io">token→AST→IR</div><div class="tool">第 2 课</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">中端</div><div class="io">优化 IR</div><div class="tool">第 3 课</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">后端</div><div class="io">IR→ARM</div><div class="tool">第 4 课</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">汇编</div><div class="io">.s→.o</div><div class="tool">第 5 课</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">链接</div><div class="io">.o→.elf</div><div class="tool">第 6 课</div></div>
+</div>
+<p>回到 MISSION 里你定的目标，现在你都能做到：</p>
+<ul>
+  <li>✅ 亲手查看每一步中间产物并解释结构（第 1、5 课）</li>
+  <li>✅ 读懂 ARM ELF：section/符号/重定位，理解链接怎么拼装（第 5、6 课）</li>
+  <li>✅ 解释 <code>-O</code> 级别的汇编差异，指出是哪类优化（第 3 课）</li>
+  <li>✅ 读懂链接脚本与 map 文件，理解代码/数据如何落 Flash/RAM（第 6 课）</li>
+  <li>✅ 用 <code>-Rpass</code> 和汇编对比定位"优化 bug"根因（第 3、4 课）</li>
+</ul>
+
+<h2>7 · 精读推荐</h2>
+<ul>
+  <li><strong>必读</strong>：<a href="https://sourceware.org/binutils/docs/ld/Scripts.html">GNU ld 文档 · Linker Scripts</a> —— 链接脚本语法权威参考（MEMORY/SECTIONS/KEEP/符号赋值）。</li>
+  <li><strong>中文对照</strong>：《程序员的自我修养》第 4 章"静态链接"——你已有笔记，正好把这一课对上。</li>
+  <li><strong>实战参考</strong>：随便开一个 STM32CubeMX 生成的 <code>.ld</code> 和 <code>startup_*.s</code>，对照本课逐行看，你会惊喜地发现全懂了。</li>
+  <li><strong>进阶</strong>：<a href="https://gcc.gnu.org/onlinedocs/gccint/LTO.html">GCC Internals · LTO</a> —— 链接期优化，把第 3 课优化器延伸到链接阶段。</li>
+</ul>
+
+<h2>8 · 小测验（凭记忆回答）</h2>
+<div class="quiz">
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q1</p>
+    <p class="qtext">链接脚本里 <code>KEEP(.isr_vector)</code> 的 <code>KEEP</code> 起什么作用？</p>
+    <div class="choices">
+      <button class="choice">A. 强制保留该段</button>
+      <button class="choice">B. 禁止使用该段</button>
+      <button class="choice">C. 只读保护该段</button>
+      <button class="choice">D. 让该段可执行</button>
+    </div>
+    <p class="feedback">A。KEEP 告诉 gc-sections"这是钉子，永远保留"——向量表/中断处理函数必须加，否则可能被误删。</p>
+  </div>
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q2</p>
+    <p class="qtext">Cortex-M 向量表的第 1 项（Flash 开头 0x08000000）放的是什么？</p>
+    <div class="choices">
+      <button class="choice">A. 复位后入口</button>
+      <button class="choice">B. 初始栈指针</button>
+      <button class="choice">C. 主函数地址</button>
+      <button class="choice">D. 时钟配置值</button>
+    </div>
+    <p class="feedback">B。第 0 项是初始 SP（=RAM 顶，来自 __initial_sp），第 1 项才是 Reset_Handler。上电后 CPU 先取 SP 再取 PC。</p>
+  </div>
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q3</p>
+    <p class="qtext">链接后，<code>.bss</code> 未初始化数据被放到哪块内存？</p>
+    <div class="choices">
+      <button class="choice">A. 在闪存存储区中</button>
+      <button class="choice">B. 在内存存储区中</button>
+      <button class="choice">C. 在只读存储区中</button>
+      <button class="choice">D. 在外部存储区中</button>
+    </div>
+    <p class="feedback">B。.bss（NOBITS）不占 Flash，按链接脚本放进 RAM（0x20000000 起），运行时由启动代码清零。</p>
+  </div>
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q4</p>
+    <p class="qtext"><code>--gc-sections</code> 判断"谁该被删除"的依据是什么？</p>
+    <div class="choices">
+      <button class="choice">A. 源码的注释内容</button>
+      <button class="choice">B. 入口可达性分析</button>
+      <button class="choice">C. 函数的代码行数</button>
+      <button class="choice">D. 变量的声明顺序</button>
+    </div>
+    <p class="feedback">B。从入口符号开始做可达性分析，凡是从入口够不到的函数/数据 section 就删。所以没被调用的函数在 -ffunction-sections 下会被剪掉。</p>
+  </div>
+
+  <button class="reset">重做本测验</button>
+</div>
+
+<h2>9 · 主线收官，接下来？</h2>
+<ul>
+  <li><strong>动手任务</strong>：把 <code>labs/0006</code> 从头到尾重跑一遍，生成 <code>app.map</code> 细读；再打开你真实工程的 <code>.ld</code> + <code>startup_*.s</code> 对照本课。</li>
+  <li><strong>可选进阶</strong>：动态链接/共享库对照（嵌入式少用）、LTO（链接期优化）、<code>objcopy</code> 出烧录 bin/hex——需要的话告诉我，我可以在主线之外补。</li>
+  <li>主线六课到此完成。随时回来翻 <a href="../reference/01-编译流水线地图.html">流水线地图</a> 和 <a href="../reference/02-术语表.html">术语表</a>，或让我针对某个点再讲深一层。</li>
+</ul>
+
+<div class="note"><strong>向老师提问</strong>：收官了，任何遗留疑问（如 ".data 的 LMA/VMA 拷贝细节"、"如何改链接脚本加一段自定内存"、"-flto 怎么配合 gc-sections"）都直接问我（Copilot）。</div>
+
+<footer>
+  <p><a href="00-索引.html">课程索引</a> · <a href="0005-ELF目标文件解剖.html">上一课</a> · <a href="../reference/01-编译流水线地图.html">流水线地图</a> · <a href="../reference/02-术语表.html">术语表</a> · 动手代码在 <code>labs/0006/</code></p>
+</footer>
+
+</body>
+</html>

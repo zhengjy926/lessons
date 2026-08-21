@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 3 课 · 板级 dts：引用 SoC、点亮 USART 与 LED</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0003 · Devicetree 教学工作区</p>
+  <h1>板级 dts：引用 SoC、点亮 USART 与 LED</h1>
+  <p class="sub">把第 2 课的节点语法接到真实板文件上：SoC 已经画好骨架，板级只做「启用 + 配脚 + 选定角色」。读懂这一层，你离「读懂 F407 的 .dts」就只差对照本机文件了。</p>
+  <p class="meta">预计 25 分钟 · 可对照本机板 dts（只读） · 上接 <a href="0002-节点compatible与status.html">第 2 课</a> · 速查 <a href="../reference/03-板级dts读法地图.html">参考 03</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：打开一份 STM32F407 板级 <code>.dts</code>，你能指出三段分工——「include 进来的是谁」「<code>/chosen</code> 和 LED 在干什么」「<code>&amp;usart1 { ... }</code> 为什么能改 SoC 里的节点」。对照你的目标：USART1 调试 + 两颗 LED。</div>
+
+<h2>1 · 板级文件到底在干什么</h2>
+<p>官方（<a href="https://docs.zephyrproject.org/latest/build/dts/intro-input-output.html">Input and output files</a>）：每个受支持的板有一份 <code>BOARD.dts</code>，它会 <code>#include</code> 一个或多个 <code>.dtsi</code>（描述 SoC / 公共硬件），再写<strong>这块板自己的</strong>硬件。</p>
+<blockquote>
+  SoC 的 <code>.dtsi</code> ≈ 芯片出厂的零件清单（大量外设节点，多数 <code>disabled</code>）。<br>
+  板的 <code>.dts</code> ≈ 这份原理图：哪些零件焊上了、接到哪、谁当调试口、哪两颗是 LED。
+</blockquote>
+<p>你<strong>几乎从不改</strong> SoC 文件；你在板级（或 overlay）里用 <code>&amp;节点标签</code> <strong>合并覆盖</strong>——第 2 课练过的那一刀。</p>
+
+<h2>2 · 从上到下读一份 F407 板 dts</h2>
+<p>下面是一份<strong>教学骨架</strong>（引脚取你笔记里常用的 USART1=PA9/PA10；两灯用示意脚，以你原理图为准）。读结构，别死记每一行数字。</p>
+
+<pre><code>/dts-v1/;
+
+<span class="cmt">/* ① 拉进 SoC 骨架 + 封装对应的 pinctrl 标签库 */</span>
+#include &lt;st/f4/stm32f407Xg.dtsi&gt;
+#include &lt;st/f4/stm32f407z(e-g)tx-pinctrl.dtsi&gt;
+
+/ {
+    model = "ZDYZ STM32F407 board";
+    compatible = "zdyz,zdyz-f407";
+
+    <span class="cmt">/* ② 系统级角色：调试口用哪一路 UART */</span>
+    chosen {
+        zephyr,console = &amp;usart1;
+        zephyr,shell-uart = &amp;usart1;
+        zephyr,sram = &amp;sram0;
+        zephyr,flash = &amp;flash0;
+    };
+
+    <span class="cmt">/* ③ 板上零件：两颗 LED（不是 SoC 里现成的 usart 节点） */</span>
+    leds {
+        compatible = "gpio-leds";
+        led0_green: led_0 {
+            gpios = &lt;&amp;gpiof 9 GPIO_ACTIVE_HIGH&gt;;
+        };
+        led1_red: led_1 {
+            gpios = &lt;&amp;gpiof 10 GPIO_ACTIVE_HIGH&gt;;
+        };
+    };
+
+    <span class="cmt">/* ④ 别名：让 blinky 等 sample 找 led0，而不写死路径 */</span>
+    aliases {
+        led0 = &amp;led0_green;
+        led1 = &amp;led1_red;
+    };
+};
+
+<span class="cmt">/* ⑤ 启用 SoC 里已有的 USART1，并配脚、波特率 */</span>
+&amp;usart1 {
+    pinctrl-0 = &lt;&amp;usart1_tx_pa9 &amp;usart1_rx_pa10&gt;;
+    pinctrl-names = "default";
+    current-speed = &lt;115200&gt;;
+    status = "okay";
+};
+
+<span class="cmt">/* 时钟等 &amp;clk_hse / &amp;pll … 同样用与号引用，本课先认模式 */</span>
+</code></pre>
+
+<div class="pipeline">
+  <div class="pipe-stage">
+    <div class="st">① include</div>
+    <div class="io">SoC .dtsi + pinctrl</div>
+    <div class="tool">芯片骨架 / 引脚标签</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">② chosen</div>
+    <div class="io">console → &amp;usart1</div>
+    <div class="tool">系统选调试口</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">③④ 板载器件</div>
+    <div class="io">leds + aliases</div>
+    <div class="tool">原理图上的灯</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">⑤ &amp;外设</div>
+    <div class="io">status + pinctrl</div>
+    <div class="tool">启用并接脚</div>
+  </div>
+</div>
+
+<h2>3 · 三段关键细节</h2>
+
+<h3>chosen：软件角色 ↔ 硬件实例</h3>
+<p><code>zephyr,console = &amp;usart1;</code> 的意思不是「再发明一个串口」，而是：<strong>控制台子系统请用已经存在的 usart1 节点</strong>。官方 HOWTO 也用同一模式举例（<a href="https://docs.zephyrproject.org/latest/build/dts/howtos.html">Devicetree HOWTOs</a>）。</p>
+<p>你的清单里 USART1=调试、USART2=上位机：调试口进 <code>chosen</code>；USART2 同样 <code>&amp;usart2 { status; pinctrl; }</code> 启用即可，<strong>不要</strong>俩都抢 <code>zephyr,console</code>（除非你故意改）。</p>
+
+<h3>leds + aliases：板上才有的东西</h3>
+<p>SoC dtsi 不会知道你焊了哪两颗灯。所以在根下新建 <code>leds</code> 节点（<code>compatible = "gpio-leds"</code>），用 <code>gpios = &lt;&amp;gpioX N ...&gt;</code> 指向 GPIO 控制器节点。再在 <code>aliases</code> 里挂 <code>led0</code>/<code>led1</code>，应用和 Blinky 才能用通用名字找到灯。</p>
+
+<h3>&amp;usart1：启用 + pinctrl</h3>
+<p>三件套几乎总是一起出现：</p>
+<ol>
+  <li><code>status = "okay"</code> —— 打开节点（第 2 课）</li>
+  <li><code>pinctrl-0 = &lt;&amp;usart1_tx_pa9 &amp;usart1_rx_pa10&gt;</code> —— 选哪组引脚（标签来自 pinctrl <code>.dtsi</code>）</li>
+  <li><code>pinctrl-names = "default"</code> + 常配 <code>current-speed</code></li>
+</ol>
+<div class="warn"><strong>你笔记里的坑</strong>：pinctrl 头文件名是连字符 <code>stm32f407z(e-g)tx-pinctrl.dtsi</code>，不是下划线。include 错了，<code>&amp;usart1_tx_pa9</code> 这类标签会直接找不到。</div>
+
+<div class="note"><strong>和 Kconfig 再对照一次</strong>：dts 里 <code>&amp;usart1</code> okay + chosen，只说明硬件与角色；板 <code>*_defconfig</code> / <code>prj.conf</code> 里的 <code>CONFIG_SERIAL</code>、<code>CONFIG_UART_CONSOLE</code> 才把串口<strong>软件</strong>编进来。两边都要对。</div>
+
+<h2>4 · 同一套模板怎么扩到你的其它外设</h2>
+<p>USART2 / I2C1 / SPI1 与 USART1 <strong>同一模式</strong>，只是不进 console 的 chosen：</p>
+<pre><code>&amp;usart2 {
+    pinctrl-0 = &lt;&amp;usart2_tx_... &amp;usart2_rx_...&gt;;
+    pinctrl-names = "default";
+    current-speed = &lt;115200&gt;;
+    status = "okay";
+};
+
+&amp;i2c1 {
+    pinctrl-0 = &lt;&amp;i2c1_scl_... &amp;i2c1_sda_...&gt;;
+    pinctrl-names = "default";
+    status = "okay";
+};
+
+&amp;spi1 {
+    pinctrl-0 = &lt;&amp;spi1_...&gt;;
+    pinctrl-names = "default";
+    status = "okay";
+};</code></pre>
+<p>本课不要求你写全；只要看见板文件时能说：「又是与号引用 + status + pinctrl。」</p>
+
+<h2>5 · 轻量动手（只读）</h2>
+<ol>
+  <li>打开你的板级 <code>zdyz_f407.dts</code>（或移植笔记里的等价文件）。</li>
+  <li>用荧光笔标出：两个 <code>#include</code>、<code>chosen</code>、<code>leds</code>/<code>aliases</code>、<code>&amp;usart1</code>。</li>
+  <li>（可选）编过一次的话，打开 <code>build/zephyr/zephyr.dts</code>，搜索 <code>usart1</code>，核对最终是否 <code>okay</code>、console 是否指向它。（官方建议用合并后的树排错，见 <a href="https://docs.zephyrproject.org/latest/build/dts/howtos.html">HOWTOs</a>。）</li>
+</ol>
+
+<h2>6 · 本课主读物（Primary source）</h2>
+<p>请读 HOWTO 里「看最终设备树 / 用 chosen 与 alias」相关小节：</p>
+<p><a href="https://docs.zephyrproject.org/latest/build/dts/howtos.html"><strong>Devicetree HOWTOs</strong></a></p>
+<p>并对照你本机板 dts 走一遍第 5 节的标注。需要补 include 关系时，回看 <a href="https://docs.zephyrproject.org/latest/build/dts/intro-input-output.html">Input and output files</a>。</p>
+
+<h2>7 · 小测验（提取练习）</h2>
+<div class="quiz">
+  <div class="question" data-correct="1">
+    <p class="qnum">QUESTION 1 / 3</p>
+    <p class="qtext">板级 dts 里写 &amp;usart1 { status = "okay"; }，本质是在做什么？</p>
+    <div class="choices">
+      <button class="choice">在 SoC 文件里新建一个串口节点</button>
+      <button class="choice">合并覆盖已有节点并启用它</button>
+      <button class="choice">向 prj.conf 自动写入串口开关</button>
+    </div>
+    <p class="feedback">对：与号引用 SoC 里已有节点，板级合并属性；不会新建，也不会改 Kconfig。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">QUESTION 2 / 3</p>
+    <p class="qtext">zephyr,console = &amp;usart1 这句话主要表达什么？</p>
+    <div class="choices">
+      <button class="choice">把控制台角色绑到 usart1 节点</button>
+      <button class="choice">把 USART1 的寄存器基址改掉</button>
+      <button class="choice">把两颗 LED 的别名一并声明</button>
+    </div>
+    <p class="feedback">对：chosen 是系统级选定——控制台用哪路 UART，不是改 reg，也不是 LED。</p>
+  </div>
+
+  <div class="question" data-correct="2">
+    <p class="qnum">QUESTION 3 / 3</p>
+    <p class="qtext">两颗板上 LED 通常写在哪里最合适？</p>
+    <div class="choices">
+      <button class="choice">只写在 SoC 的 dtsi 根节点下</button>
+      <button class="choice">只写在应用 prj.conf 的注释里</button>
+      <button class="choice">板 dts 的 gpio-leds 加 aliases</button>
+    </div>
+    <p class="feedback">对：灯是板级零件；用 gpio-leds 描述，再用 led0 等 alias 给应用用。</p>
+  </div>
+
+  <button class="reset" type="button">重做本课测验</button>
+</div>
+
+<h2>8 · 下一课预告</h2>
+<p>下一课专攻 <strong>pinctrl</strong>：那些 <code>&amp;usart1_tx_pa9</code> 从哪来、怎么查、换脚时改哪一行——这是你「改引脚不再碰运气」的关键技能。有疑问随时问我。</p>
+
+<footer>
+  <p>Devicetree 教学工作区 · <a href="0002-节点compatible与status.html">第 2 课</a> · <a href="../reference/03-板级dts读法地图.html">参考 03</a> · <a href="../RESOURCES.md">RESOURCES</a></p>
+</footer>
+
+</body>
+</html>

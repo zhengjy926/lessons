@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 3 课 · 优化器在做什么</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0003 · 编译过程的底层原理</p>
+  <h1>优化器在做什么</h1>
+  <p class="sub">为什么 <code>-O2</code> 能把一堆指令折叠成 <code>ret 121</code>？优化器在 IR 上做了哪些"保语义的变换"，又如何影响嵌入式代码。</p>
+  <p class="meta">预计 25 分钟 · 需要终端 · 前置：<a href="0002-编译器的前端：从文本到中间表示.html">第 2 课</a> · 术语见 <a href="../reference/02-术语表.html">术语表</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：你能解释 <code>-O0/-O1/-O2/-O3/-Os</code> 到底差在哪，能读懂优化报告（<code>-Rpass</code>），并理解"优化把代码变成 <code>ret 121</code>"背后的 4 种优化机制。同时学会一个嵌入式关键坑：未定义行为 + 优化 = 诡异 bug。</div>
+
+<h2>1 · 回顾：本课进入"中端"</h2>
+<div class="pipeline">
+  <div class="pipe-stage"><div class="st">前端</div><div class="io">.i → LLVM IR</div><div class="tool">第 2 课</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">中端 · 优化器</div><div class="io">IR → IR'</div><div class="tool"><strong>本课主角</strong></div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">后端</div><div class="io">IR' → ARM 汇编</div><div class="tool">下一课</div></div>
+</div>
+<p>第 2 课结尾留了个悬念：<code>-O2</code> 的 IR 里 <code>alloca/store/load</code> 全没了。本课就拆解"优化器"这个中端黑盒。</p>
+
+<h2>2 · 优化器：做什么，不做什么</h2>
+<ul>
+  <li><strong>做什么</strong>：在 IR 上运行几十个 <strong>pass</strong>（一个 pass = 一种特定变换），把 IR 变成"更快 / 更小 / 二者权衡"的新 IR。</li>
+  <li><strong>不做什么</strong>：<strong>不能改变程序的可观察行为</strong>。main 的返回值、对硬件寄存器的访问、对外部函数的调用，都必须是"等价"的。</li>
+  <li><strong>SSA 为什么关键</strong>：第 2 课提到每个 <code>%N</code> 只赋值一次。这让优化器能轻松回答"这个值从哪来"、"还有谁在用"——分析成本大大降低。SSA 是优化器的地基。</li>
+</ul>
+<div class="warn"><strong>一个前提，两条红线</strong>：优化器默认你的代码<strong>没有未定义行为（UB）</strong>。一旦有 UB（有符号整数溢出、数组越界、读取未初始化变量），优化器可以"合法地"做出让你惊讶的假设——这是嵌入式"优化后才出现的 bug"的头号来源。另一条红线是 <code>volatile</code>：对 volatile 变量的读写，优化器<strong>必须原样保留</strong>（不许删、不许合并、不许重排）。硬件寄存器、中断间共享的全局变量都要用 <code>volatile</code>，否则优化器会"自作主张"。</div>
+
+<h2>3 · <code>-O</code> 级别是什么</h2>
+<p><code>-O</code> 级别不是"一个开关"，而是<strong>预打包好的 pass 组合</strong>。级别越高，pass 越激进、编译越慢：</p>
+<table>
+  <thead><tr><th>级别</th><th>定位</th><th>嵌入式典型用法</th></tr></thead>
+  <tbody>
+    <tr><td><code>-O0</code></td><td>不做优化，忠实直译，调试体验最好（栈帧、变量都保留）</td><td>调试阶段</td></tr>
+    <tr><td><code>-O1</code></td><td>基础优化：编译快、代码合理</td><td>—</td></tr>
+    <tr><td><code>-O2</code></td><td>推荐级别：内联、常量传播、循环优化等全面开启</td><td>追求性能的固件</td></tr>
+    <tr><td><code>-O3</code></td><td>更激进（更多内联/向量化），可能<strong>增大体积</strong></td><td>计算密集、不愁 Flash</td></tr>
+    <tr><td><code>-Os</code></td><td>以<strong>体积</strong>为目标：≈-O2 但关掉增大的优化</td><td><strong>嵌入式首选</strong></td></tr>
+    <tr><td><code>-Oz</code></td><td>更激进地压体积，略牺牲速度</td><td>Flash 吃紧时</td></tr>
+  </tbody>
+</table>
+<div class="note"><strong>嵌入式实践</strong>：STM32 工程常用 <code>-Os</code>（Flash 往往比 RAM 紧张）。配合 <code>-ffunction-sections -fdata-sections</code> + 链接器 <code>--gc-sections</code>，能把没用的函数/数据从固件里扔掉——这个组合值得记住，第 6 课讲链接时会展开。</div>
+
+<h2>4 · 动手①：同一个文件，<code>-O0</code> vs <code>-O2</code> 的 IR</h2>
+<p>用 <code>labs/0003/opt.c</code>（故意写了 <code>dead</code> 死变量、全常量实参的 <code>compute(10,20)</code>）：</p>
+<pre><code><span class="cmt">// labs/0003/opt.c</span>
+int scale(int v) { return v * 4; }          <span class="cmt">/* 乘法，可被强度削减 */</span>
+int compute(int a, int b) {
+    int c = a + b;
+    int dead = a * 999;                      <span class="cmt">/* 死代码：算完没人用 */</span>
+    return scale(c) + 1;
+}
+int main(void) { return compute(10, 20); }   <span class="cmt">/* 全常量实参 */</span></code></pre>
+
+<h3>-O0（忠实直译，什么都不优化）</h3>
+<pre><code>clang --target=arm-none-eabi -mcpu=cortex-m4 -mthumb -O0 -S -emit-llvm opt.c</code></pre>
+<pre><code>define dso_local i32 @scale(i32 %0) #0 {
+  %2 = alloca i32                    <span class="cmt">← 参数进栈</span>
+  store i32 %0, ptr %2
+  %3 = load i32, ptr %2
+  %4 = mul nsw i32 %3, 4             <span class="cmt">← 乘法还是乘法</span>
+  ret i32 %4
+}
+define dso_local i32 @compute(i32 %0, i32 %1) #0 {
+  ...大量 alloca/store/load...
+  %11 = mul nsw i32 %10, 999         <span class="cmt">← dead 还在！白算了</span>
+  store i32 %11, ptr %6
+  ...
+  %14 = call i32 @scale(i32 %13)     <span class="cmt">← 真实函数调用</span>
+  ret i32 %15
+}
+define dso_local i32 @main() #0 {
+  %2 = call i32 @compute(i32 10, i32 20)   <span class="cmt">← 真实调用</span>
+  ret i32 %2
+}</code></pre>
+
+<h3>-O2（优化后）</h3>
+<pre><code>clang --target=arm-none-eabi -mcpu=cortex-m4 -mthumb -O2 -S -emit-llvm opt.c</code></pre>
+<pre><code>define i32 @scale(i32 %0) #0 {
+  %2 = <span class="hl">shl nsw i32 %0, 2</span>      <span class="cmt">← 强度削减：*4 → 左移2</span>
+  ret i32 %2
+}
+define i32 @compute(i32 %0, i32 %1) #0 {
+  %3 = add nsw i32 %1, %0            <span class="cmt">← 无 alloca，无 dead！</span>
+  %4 = shl nsw i32 %3, 2             <span class="cmt">← scale 已被内联进来</span>
+  ret i32 %5
+}
+define i32 @main() #0 {
+  <span class="hl">ret i32 121</span>                    <span class="cmt">← 整个调用链被折叠成常数！</span>
+}</code></pre>
+
+<div class="warn"><strong>震撼点</strong>：<code>compute(10,20)</code> 在编译期就被算成了 <code>121</code>，整个 <code>main</code> 变成一条 <code>ret i32 121</code>。反汇编看 ARM 汇编更直观——<code>main</code> 就一条 <code>movs r0, #121</code>。这不是魔法，是下面 4 种优化接力完成的。</div>
+
+<h3>拆解：这一路上发生了什么</h3>
+<table>
+  <thead><tr><th>优化</th><th>做了什么</th><th>证据</th></tr></thead>
+  <tbody>
+    <tr><td><strong>常量折叠 + 传播</strong></td><td>编译期直接算出常量表达式，并把常量顺着数据流"传"下去</td><td><code>10+20=30</code>，<code>scale(30)=120</code>，最终 <code>121</code></td></tr>
+    <tr><td><strong>死代码消除 (DCE)</strong></td><td>删除"算了但从没被用"的代码</td><td><code>dead = a*999</code> 整块消失</td></tr>
+    <tr><td><strong>冗余存取消除</strong></td><td>删掉多余的 alloca/store/load（-O0 的"栈往返"）</td><td>所有 <code>alloca</code> 消失</td></tr>
+    <tr><td><strong>内联 (inlining)</strong></td><td>把函数体展开到调用处，省去调用开销</td><td><code>scale</code> 被并入 <code>compute</code>，<code>compute</code> 被并入 <code>main</code></td></tr>
+    <tr><td><strong>强度削减</strong></td><td>把昂贵运算换成便宜的</td><td><code>v*4</code> → <code>shl 2</code>（IR 层就做了！）</td></tr>
+  </tbody>
+</table>
+<div class="note"><strong>注意</strong>：第 2 课里我们说"<code>mul</code> 到汇编才变移位"，但那是在 <code>-O0</code>。打开 <code>-O2</code> 后，<strong>IR 层就已经把 <code>v*4</code> 变成 <code>shl</code></strong> 了——强度削减在 IR 和汇编两层都可能发生。</div>
+
+<h2>5 · 动手②：让优化器"汇报"它做了什么（<code>-Rpass</code>）</h2>
+<pre><code>clang --target=arm-none-eabi -mcpu=cortex-m4 -mthumb -O2 -Rpass=.* -c opt.c</code></pre>
+<pre><code>opt.c:16:12: remark: 'scale' inlined into 'compute'
+                   with (cost=-30, threshold=337)  [-Rpass=inline]
+opt.c:21:12: remark: 'compute' inlined into 'main'
+                   with (cost=-40, threshold=337)  [-Rpass=inline]</code></pre>
+<ul>
+  <li><code>-Rpass=inline</code>：内联 pass 报告它把谁内联进了谁，<strong>精确到源码行</strong>。</li>
+  <li><code>cost=-30</code>：这次内联"净省 30 单位代价"（负 = 赚了）。<code>threshold=337</code>：函数体小于这个阈值才允许内联。</li>
+  <li>还有 <code>-Rpass-missed</code>（哪个优化没做、为什么）和 <code>-Rpass-analysis</code>。这是<strong>排查"优化后行为异常"的第一工具</strong>：能看到优化器到底动了你哪一行代码。</li>
+</ul>
+
+<h2>6 · 动手③：第 1 课延续——<code>compute</code> 的汇编对比</h2>
+<p>还记得第 1 课 <code>main.c</code> 里 <code>-O0</code> 的 <code>compute</code> 吗？一堆 <code>sub sp / str / ldr</code> 的栈操作。看 <code>-O2</code>：</p>
+<pre><code>clang --target=arm-none-eabi -mcpu=cortex-m4 -mthumb -O2 -S main.c</code></pre>
+<pre><code>compute:
+        add.w   r0, r0, r0, lsl #1   <span class="cmt">@ *3 → r0 + (r0&lt;&lt;1)</span>
+        adds    r0, #1               <span class="cmt">@ +1</span>
+        bx      lr                   <span class="cmt">@ 就三行！</span></code></pre>
+<p><code>-O0</code> 要 7 条指令（含栈读写），<code>-O2</code> 只要 3 条，且不再碰栈。这就是"优化器删掉了 -O0 的忠实直译冗余"。</p>
+
+<h2>7 · 常见优化 pass 一览</h2>
+<table>
+  <thead><tr><th>pass</th><th>含义</th><th>微型例子</th></tr></thead>
+  <tbody>
+    <tr><td>常量折叠</td><td>编译期算常量表达式</td><td><code>a+b</code>（a=10,b=20）→ <code>30</code></td></tr>
+    <tr><td>常量传播</td><td>把已知常量顺着数据流传下去</td><td><code>return scale(30)</code> → <code>return 120</code></td></tr>
+    <tr><td>死代码消除 DCE</td><td>删"算了没用"的代码</td><td><code>int dead = a*999;</code> 直接删</td></tr>
+    <tr><td>冗余存取消除</td><td>删多余的 alloca/store/load</td><td>-O0 的"栈往返"消失</td></tr>
+    <tr><td>内联 inlining</td><td>小函数展开到调用处</td><td><code>scale</code> 并入 <code>compute</code></td></tr>
+    <tr><td>强度削减</td><td>贵运算换便宜运算</td><td><code>v*4</code> → <code>v&lt;&lt;2</code>；<code>x%8</code> → <code>x&amp;7</code></td></tr>
+    <tr><td>公共子表达式 CSE</td><td>重复计算的表达式只算一次</td><td><code>(x+y)</code> 出现两次 → 复用结果</td></tr>
+    <tr><td>尾调用优化</td><td>函数末尾的调用复用栈帧</td><td>递归 <code>fac(n)</code> 变循环</td></tr>
+    <tr><td>循环展开</td><td>把循环体复制几份，减少跳转开销</td><td><code>for</code> 处理 4 个元素一次</td></tr>
+  </tbody>
+</table>
+
+<h2>8 · 对嵌入式最要紧的：UB 与优化</h2>
+<p>前面说过：优化器假设没有未定义行为。这是嵌入式最深的坑，举个经典例子：</p>
+<pre><code>int check(int x) {
+    return (x + 1) &gt; x;   <span class="cmt">/* 有符号溢出是 UB！ */</span>
+}</code></pre>
+<p>数学上 <code>x+1 &gt; x</code> 永远为真（除非溢出）。但因为有符号溢出是 UB，优化器"合法地"假设溢出永不发生，于是直接把整个函数优化成 <code>return 1</code>。如果 x 是硬件给的最大有符号数，你的"防溢出检查"就失效了。改成 <code>unsigned int</code> 就没有这个问题（无符号溢出是定义好的）。</p>
+<div class="warn"><strong>嵌入式检查清单</strong>：
+① 硬件寄存器、中断共享变量、会被优化掉的一次性读取 → 加 <code>volatile</code>；
+② 有符号算术、指针越界、未初始化读 → 都是 UB，优化器会"顺水推舟"；
+③ 用 <code>-Rpass-missed</code> / 汇编对比确认优化器动了哪一行。这一课就是你的"优化排雷"基础。</div>
+
+<h2>9 · 精读推荐</h2>
+<ul>
+  <li><strong>必读</strong>：<a href="https://blog.regehr.org/archives/213">A Guide to Undefined Behavior in C and C++（John Regehr）</a> —— 优化器眼中的 UB，嵌入式必看。</li>
+  <li><strong>文档</strong>：<a href="https://llvm.org/docs/Passes.html">LLVM's Analysis and Transform Passes</a> —— 优化 pass 官方清单，查"这个优化叫什么"。</li>
+  <li><strong>随手玩</strong>：<a href="https://godbolt.org/">Compiler Explorer</a> —— 左侧开 "LLVM IR"，同一份代码切换 <code>-O0/-O2/-Os</code>，看 IR 和汇编一起变。</li>
+  <li><strong>中文对照</strong>：《程序员的自我修养》第 2 章提及优化发生在中间层；想深入可看 <a href="https://gcc.gnu.org/onlinedocs/gccint/Passes.html">GCC Internals · Passes</a>（英文）。</li>
+</ul>
+
+<h2>10 · 小测验（凭记忆回答）</h2>
+<div class="quiz">
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q1</p>
+    <p class="qtext">在 <code>-O2</code> 下，<code>main</code> 里的 <code>compute(10, 20)</code> 最终变成什么？</p>
+    <div class="choices">
+      <button class="choice">A. 保留函数调用不做</button>
+      <button class="choice">B. 折叠成常量 121</button>
+      <button class="choice">C. 编译直接报错停止</button>
+      <button class="choice">D. 展开成很多条指令</button>
+    </div>
+    <p class="feedback">B。常量折叠+传播一路算到底：10+20=30，scale(30)=120，+1=121，main 变成 ret 121（汇编就一条 movs r0,#121）。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q2</p>
+    <p class="qtext">优化器为什么会删掉 compute 里的 dead 变量？</p>
+    <div class="choices">
+      <button class="choice">A. 因为 dead 没被使用</button>
+      <button class="choice">B. 因为 dead 类型错误</button>
+      <button class="choice">C. 因为 dead 是全局的</button>
+      <button class="choice">D. 因为 dead 是数组变量</button>
+    </div>
+    <p class="feedback">A。死代码消除（DCE）的判据只有一个：算了但结果从没被任何后续代码使用，就删。这依赖 SSA 的"还有谁用它"分析。</p>
+  </div>
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q3</p>
+    <p class="qtext"><code>-O2</code> 后，<code>v * 4</code> 在 LLVM IR 里变成了什么？</p>
+    <div class="choices">
+      <button class="choice">A. mul 指令不变</button>
+      <button class="choice">B. 左移两位 shl</button>
+      <button class="choice">C. 右移两位 shr</button>
+      <button class="choice">D. 调用浮点库函数</button>
+    </div>
+    <p class="feedback">B。强度削减把乘法换成移位：<code>%2 = shl nsw i32 %0, 2</code>。注意 -O2 下它在 IR 层就做了，不等后端。</p>
+  </div>
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q4</p>
+    <p class="qtext">优化器为什么不能删掉对 volatile 变量的读写？</p>
+    <div class="choices">
+      <button class="choice">A. 它的读写可以删掉</button>
+      <button class="choice">B. 优化器必须尊重它</button>
+      <button class="choice">C. 编译时它会被忽略</button>
+      <button class="choice">D. 它只影响整数的值</button>
+    </div>
+    <p class="feedback">B。volatile 是"我对编译器的承诺"：这个访问有副作用（可能是硬件寄存器），不许删、不许合并、不许重排。硬件寄存器与中断共享变量必须加。</p>
+  </div>
+
+  <button class="reset">重做本测验</button>
+</div>
+
+<h2>11 · 下一步</h2>
+<ul>
+  <li><strong>动手任务</strong>：重跑 <code>labs/0003</code> 的 <code>-O0</code>/<code>-O2</code> 两条命令，自己数一数 IR 从几行缩到几行；再用 <code>-Os</code> 试试，和 <code>-O2</code> 比体积。</li>
+  <li><strong>预告</strong>：0004 · 后端——优化后的 IR 怎么变成 ARM 指令（指令选择、寄存器分配、AAPCS 栈帧、尾调用）。到时你会明白 <code>movs r0, #121</code> 的 <code>r0</code> 是哪来的。</li>
+</ul>
+
+<div class="note"><strong>向老师提问</strong>：比如"<code>nsw</code> 是什么"、"为什么 -Os 会关掉某些优化"、"怎么用 -Rpass 找自己的瓶颈"，直接问我（Copilot）。也可以让我"做第 4 课"。</div>
+
+<footer>
+  <p><a href="00-索引.html">课程索引</a> · <a href="0002-编译器的前端：从文本到中间表示.html">上一课</a> · <a href="../reference/01-编译流水线地图.html">流水线地图</a> · <a href="../reference/02-术语表.html">术语表</a> · 动手代码在 <code>labs/0003/</code></p>
+</footer>
+
+</body>
+</html>

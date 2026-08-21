@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>参考 03 · 应用回调与 Kconfig 速查</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Reference · 参考文档</p>
+  <h1>应用回调与 Kconfig 速查</h1>
+  <p class="sub">订阅 Input 事件、打印日志时要开的开关与最小代码骨架。</p>
+  <p class="meta">配套：<a href="../lessons/0003-应用回调打印按键事件.html">第 3 课</a> · 来源：<a href="https://docs.zephyrproject.org/latest/services/input/index.html">Input</a>、<a href="https://docs.zephyrproject.org/latest/doxygen/html/group__input__interface.html">API</a></p>
+</header>
+
+<h2>头文件</h2>
+<pre><code>#include &lt;zephyr/input/input.h&gt;   <span class="cmt">/* 正确 */</span>
+<span class="cmt">/* 不要用 zephyr/drivers/input.h —— 树里没有这个公共头 */</span></code></pre>
+
+<h2>Kconfig（应用 prj.conf）</h2>
+<table>
+  <thead>
+    <tr><th>符号</th><th>作用</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>CONFIG_INPUT=y</code></td><td>编入 Input 子系统；有 <code>gpio-keys</code> DT 时通常自动带上驱动</td></tr>
+    <tr><td><code>CONFIG_GPIO=y</code></td><td>板 defconfig 一般已开；gpio-keys 依赖 GPIO</td></tr>
+    <tr><td><code>CONFIG_INPUT_EVENT_DUMP=y</code></td><td>可选探针：子系统自动 log 全部事件（需 <code>CONFIG_LOG</code>）</td></tr>
+    <tr><td><code>CONFIG_LOG=y</code></td><td>与 EVENT_DUMP / LOG_* 一起用时打开</td></tr>
+  </tbody>
+</table>
+
+<h2>订阅宏</h2>
+<pre><code>INPUT_CALLBACK_DEFINE(NULL, my_cb, NULL);
+<span class="cmt">/* 第 1 参：设备指针；NULL = 收全部输入设备的事件 */</span></code></pre>
+
+<h2>你板四键的 code 对照</h2>
+<table>
+  <thead>
+    <tr><th>键</th><th>宏</th><th>数值</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>key0</td><td><code>INPUT_KEY_0</code></td><td>11</td></tr>
+    <tr><td>key1</td><td><code>INPUT_KEY_1</code></td><td>2</td></tr>
+    <tr><td>key2</td><td><code>INPUT_KEY_2</code></td><td>3</td></tr>
+    <tr><td>key3</td><td><code>INPUT_KEY_3</code></td><td>4</td></tr>
+  </tbody>
+</table>
+
+<h2>最小回调骨架</h2>
+<pre><code>static void on_input(struct input_event *evt, void *user_data)
+{
+    ARG_UNUSED(user_data);
+
+    if (evt-&gt;type != INPUT_EV_KEY) {
+        return;
+    }
+    if (evt-&gt;sync == 0) {
+        return;   <span class="cmt">/* 含义见参考 04；按键几乎总是 1 */</span>
+    }
+
+    printk("key code=%u %s\n",
+           evt-&gt;code,
+           evt-&gt;value ? "pressed" : "released");
+}
+
+INPUT_CALLBACK_DEFINE(NULL, on_input, NULL);</code></pre>
+
+<p>长按 / 双击映射码：见 <a href="05-长按与双击速查.html">参考 05</a> · <a href="../lessons/0004-sync与长按双击.html">第 4 课</a>。</p>
+
+<footer>
+  <p>Input 教学工作区 · <a href="../lessons/0003-应用回调打印按键事件.html">第 3 课</a> · <a href="01-事件流地图.html">事件流地图</a> · <a href="04-sync标志速查.html">参考 04</a></p>
+</footer>
+
+</body>
+</html>

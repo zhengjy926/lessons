@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>参考 02 · 板级 I/O 与 gpio-keys 速查</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Reference · 参考文档</p>
+  <h1>板级 I/O 与 gpio-keys 速查</h1>
+  <p class="sub">你的 <code>my_stm32f407zg</code> 引脚契约 + gpio-keys 属性默认值 + binding <code>include</code> 路径。</p>
+  <p class="meta">配套：<a href="../lessons/0002-用DT描述四颗按键.html">第 2 课</a> · 来源：<a href="https://docs.zephyrproject.org/latest/build/dts/api/bindings/input/gpio-keys.html">gpio-keys</a></p>
+</header>
+
+<h2>板级引脚契约</h2>
+<table>
+  <thead>
+    <tr><th>名称</th><th>引脚</th><th>DT 控制器</th><th>有效电平</th><th>本课角色</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>led0</td><td>PF9</td><td><code>&amp;gpiof</code> 9</td><td>低</td><td>已有 gpio-leds</td></tr>
+    <tr><td>led1</td><td>PF10</td><td><code>&amp;gpiof</code> 10</td><td>低</td><td>已有 gpio-leds</td></tr>
+    <tr><td>key0</td><td>PE4</td><td><code>&amp;gpioe</code> 4</td><td>低</td><td>gpio-keys → INPUT_KEY_0</td></tr>
+    <tr><td>key1</td><td>PE3</td><td><code>&amp;gpioe</code> 3</td><td>低</td><td>gpio-keys → INPUT_KEY_1</td></tr>
+    <tr><td>key2</td><td>PE2</td><td><code>&amp;gpioe</code> 2</td><td>低</td><td>gpio-keys → INPUT_KEY_2</td></tr>
+    <tr><td>key3</td><td>PA0</td><td><code>&amp;gpioa</code> 0</td><td>高</td><td>gpio-keys → INPUT_KEY_3</td></tr>
+    <tr><td>buzzer</td><td>PF8</td><td><code>&amp;gpiof</code> 8</td><td>—</td><td>输出；暂不进 Input</td></tr>
+    <tr><td>触摸</td><td>PA5</td><td>—</td><td>—</td><td>延后；将来汇入 Input</td></tr>
+  </tbody>
+</table>
+
+<h2>gpio-keys 子节点三件套</h2>
+<ol>
+  <li><code>gpios</code> —— <code>&lt;&amp;控制器 引脚号 标志&gt;</code>（必填）</li>
+  <li><code>zephyr,code</code> —— 上报给应用的键码（走 Input 驱动时必填；缺则 BUILD_ASSERT）</li>
+  <li><code>label</code> —— 给人看的名字（可选但建议写）</li>
+</ol>
+
+<h2>推荐节点草稿（可直接贴进板 dts）</h2>
+<pre><code>#include &lt;zephyr/dt-bindings/input/input-event-codes.h&gt;
+
+<span class="cmt">/* 放在根节点 / { ... } 内，与 leds 同级 */</span>
+gpio_keys {
+    compatible = "gpio-keys";
+    debounce-interval-ms = &lt;30&gt;;
+
+    key0: key_0 {
+        label = "Key 0";
+        gpios = &lt;&amp;gpioe 4 GPIO_ACTIVE_LOW&gt;;
+        zephyr,code = &lt;INPUT_KEY_0&gt;;
+    };
+    key1: key_1 {
+        label = "Key 1";
+        gpios = &lt;&amp;gpioe 3 GPIO_ACTIVE_LOW&gt;;
+        zephyr,code = &lt;INPUT_KEY_1&gt;;
+    };
+    key2: key_2 {
+        label = "Key 2";
+        gpios = &lt;&amp;gpioe 2 GPIO_ACTIVE_LOW&gt;;
+        zephyr,code = &lt;INPUT_KEY_2&gt;;
+    };
+    key3: key_3 {
+        label = "Key 3 / WK_UP";
+        gpios = &lt;&amp;gpioa 0 GPIO_ACTIVE_HIGH&gt;;
+        zephyr,code = &lt;INPUT_KEY_3&gt;;
+    };
+};
+
+aliases {
+    led0 = &amp;green_led;   <span class="cmt">/* 你现有的 label 名 */</span>
+    led1 = &amp;red_led;
+    sw0 = &amp;key0;
+    sw1 = &amp;key1;
+    sw2 = &amp;key2;
+    sw3 = &amp;key3;
+};</code></pre>
+
+<div class="note"><strong>ACTIVE 标志含义</strong>：驱动按「逻辑有效」上报，不是按原始高/低电平。低有效键用 <code>GPIO_ACTIVE_LOW</code>，按下时事件 <code>value=1</code>；高有效键用 <code>GPIO_ACTIVE_HIGH</code>，同理。这样四颗键在应用里语义一致。</div>
+
+<h2>父节点属性：默认值与易混点</h2>
+<table>
+  <thead>
+    <tr><th>属性</th><th>类型</th><th>不写时</th><th>含义</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>polling-mode</code></td><td>boolean</td><td><code>false</code>（中断）</td><td>写上则按间隔轮询、不配中断</td></tr>
+    <tr><td><code>debounce-interval-ms</code></td><td>int</td><td><strong>30</strong></td><td>中断：消抖等待；轮询：轮询周期（两种模式都用）</td></tr>
+    <tr><td><code>zephyr,suspend-action</code></td><td>string</td><td><code>disconnect-with-pupd</code></td><td>挂起时如何处理键脚；进阶再管</td></tr>
+  </tbody>
+</table>
+<div class="warn"><strong>混用中断/轮询</strong>：不能在同一父节点的不同子键上混用。拆成两个 <code>gpio-keys</code> 父节点（一组不写 <code>polling-mode</code>，一组写上）。</div>
+
+<h2>zephyr,code：缺了会怎样</h2>
+<ul>
+  <li>binding 未标 <code>required: true</code>，但 <code>input_gpio_keys</code> 有 <code>BUILD_ASSERT</code> → 启用该驱动时<strong>编译失败</strong></li>
+  <li>不会默默用 0；走 Input 主线时必须写</li>
+</ul>
+
+<h2>binding 的 <code>include</code></h2>
+<table>
+  <thead>
+    <tr><th>写法（在 gpio-keys.yaml）</th><th>实际路径</th><th>作用</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>include: base.yaml</code>（父）</td><td><code>dts/bindings/base/base.yaml</code></td><td>合并 <code>status</code>、<code>compatible</code> 等通用属性</td></tr>
+    <tr><td><code>include: wuc-device.yaml</code>（子）</td><td><code>dts/bindings/wuc/wuc-device.yaml</code></td><td>可选 <code>wakeup-ctrls</code>；多数板子不写</td></tr>
+  </tbody>
+</table>
+<p>本机源文件：<code>zephyr/dts/bindings/input/gpio-keys.yaml</code> · 驱动：<code>zephyr/drivers/input/input_gpio_keys.c</code></p>
+
+<footer>
+  <p>Input 教学工作区 · <a href="../MISSION.md">MISSION</a> · <a href="../lessons/0002-用DT描述四颗按键.html">第 2 课</a></p>
+</footer>
+
+</body>
+</html>

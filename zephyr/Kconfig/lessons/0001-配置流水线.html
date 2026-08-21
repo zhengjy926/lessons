@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 1 课 · 配置流水线：prj.conf 到底在干什么</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0001 · Kconfig 教学工作区</p>
+  <h1>配置流水线：prj.conf 到底在干什么</h1>
+  <p class="sub">先建立正确的心理模型——Kconfig 是"编译期配置"，不是你在 prj.conf 里发明的魔法。看清五段流水线后，CONFIG_XXX 就不再神秘。</p>
+  <p class="meta">预计 20 分钟 · 无需终端 · 已同步 <a href="../reference/01-配置流水线地图.html">配置流水线地图</a>（随时回来查）</p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：学完你能用自己的话解释"prj.conf 只是给已定义的符号赋值"这句话是什么意思，并指出一个符号从定义到生效要经过哪几步。不是靠背，而是因为你看见了整条流水线。</div>
+
+<h2>1 · 从你的痛点开始：那个 pri.conf</h2>
+<p>回想你的 <code>zdyz_f407</code> 工程为什么编译不过——原因之一是把 <code>prj.conf</code> 写成了 <code>pri.conf</code>。当时我们只说"Zephyr 需要 prj.conf，不会自动加载"，但没解释<strong>为什么</strong>它这么重要。这节课就把它讲透。</p>
+<p>其实你已经在和 Zephyr 的配置系统打交道了：</p>
+<pre><code><span class="cmt"># zdyz_f407 工程的 prj.conf（示例）</span>
+CONFIG_GPIO=y</code></pre>
+<p>这行字看起来简单，但它背后是<strong>一整条流水线</strong>——Kconfig 就是管理这条流水线的系统。</p>
+
+<h2>2 · Kconfig 解决什么问题：不改源码，只改配置</h2>
+<p>Zephyr 内核和驱动是一份<strong>统一的源码</strong>，却要跑在千千万万不同的板子上、干不同的活。如果每个工程都去改源码来裁剪功能，代码会乱成一锅粥。Kconfig 的解法是：</p>
+<blockquote>
+  <strong>把"要不要这个功能 / 这个功能怎么配"从源码里抽出来，放到编译期。</strong>一份源码，通过不同的配置，编译出不同裁剪、不同参数的固件——完全不用改一行 C 代码。
+</blockquote>
+<p>用 C 程序员的眼光看：这相当于给整个工程装了一批<strong>全局的、由构建过程统一管理的编译期开关</strong>，而不是各自散落在 <code>.h</code> 里、靠人肉同步的 <code>#define</code>。</p>
+<p>Zephyr 官方文档的原话（<a href="https://docs.zephyrproject.org/latest/build/kconfig/index.html">Configuration System (Kconfig)</a>）：配置选项在 Kconfig 文件里定义，输出是一个头文件 <code>autoconf.h</code>，<strong>没用到的功能的代码会被编译掉以节省空间</strong>。注意这两个关键词：编译期、省空间。</p>
+
+<h2>3 · 核心原理：五段配置流水线</h2>
+<p>这是全课程最重要的一张图。它回答你的问题——<code>prj.conf</code> 在整件事里只是<strong>其中一环</strong>：</p>
+
+<div class="pipeline">
+  <div class="pipe-stage">
+    <div class="st">① 定义者</div>
+    <div class="io">Kconfig 文件声明符号</div>
+    <div class="tool">内核 / 驱动 / 板级开发者</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">② 选择者</div>
+    <div class="io">_defconfig + prj.conf 赋值</div>
+    <div class="tool">板级维护者 + 你</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">③ 计算者</div>
+    <div class="io">Kconfig 工具算最终值</div>
+    <div class="tool">合并 / 默认 / 依赖</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">④ 产出</div>
+    <div class="io">.config + autoconf.h</div>
+    <div class="tool">build/zephyr/ 目录</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">⑤ 消费</div>
+    <div class="io">C 代码 #ifdef</div>
+    <div class="tool">编译器预处理</div>
+  </div>
+</div>
+
+<p>逐个拆开，用 <code>CONFIG_GPIO</code> 当例子（示意，细节以你的 Zephyr 版本为准）：</p>
+
+<h3>① 定义者：Kconfig 文件声明"有哪些选项"</h3>
+<p>符号不是凭空冒出来的。Zephyr 源码里某个 <code>Kconfig</code> 文件先<strong>定义</strong>了它：</p>
+<pre><code><span class="cmt"># drivers/gpio/Kconfig（示意，简化）</span>
+menuconfig GPIO
+    bool "GPIO support"          <span class="cmt"># 类型 bool，提示文字</span>
+    help
+      Enable GPIO driver support.</code></pre>
+<p>这里定义了"GPIO"这个符号：它是个布尔开关（y/n），有给用户看的提示，还有帮助文本。这就是<strong>第一步：声明存在一个可配置项</strong>。</p>
+
+<h3>② 选择者：板级默认 + 你的 prj.conf</h3>
+<p>符号定义好后，谁来决定它开不开？两个角色给它赋值：</p>
+<pre><code><span class="cmt"># boards/.../my_board_defconfig —— 板子默认就开 GPIO</span>
+CONFIG_GPIO=y
+
+<span class="cmt"># 你的 prj.conf —— 应用也要用 GPIO（优先级更高，覆盖板级默认）</span>
+CONFIG_GPIO=y</code></pre>
+<p><code>prj.conf</code> 只做一件事：<strong>给第①步已定义的符号赋值</strong>。它不创造符号，只做选择。</p>
+
+<h3>③ 计算者：Kconfig 工具算出最终值</h3>
+<p>构建时，Kconfig 工具（Zephyr 用的是 <a href="https://github.com/zephyrproject-rtos/Kconfiglib">Kconfiglib</a>）做这些事：把板级 <code>_defconfig</code> 和应用配置<strong>合并</strong>（应用优先）、给没赋值的符号套用<strong>默认值</strong>、检查<strong>依赖</strong>是否满足、给非法赋值打<strong>警告</strong>。</p>
+
+<h3>④ 产出：.config 和 autoconf.h</h3>
+<pre><code><span class="cmt"># build/zephyr/.config —— 合并后的最终配置（人可读）</span>
+CONFIG_GPIO=y
+
+<span class="cmt"># build/zephyr/include/generated/autoconf.h —— 给 C 用的头文件</span>
+#define CONFIG_GPIO 1</code></pre>
+<p>注意：<code>autoconf.h</code> 是构建<strong>生成</strong>的，不是你写的，也不是源码里能 include 的普通头文件——它是配置流水线的"出口"。</p>
+
+<h3>⑤ 消费：C 代码用 #ifdef 读取</h3>
+<pre><code><span class="cmt"># 驱动源码里（示意）</span>
+#ifdef CONFIG_GPIO
+    <span class="cmt">/* GPIO 驱动的实现被编进来 */</span>
+#endif</code></pre>
+<p>预处理器看到 <code>CONFIG_GPIO</code> 被定义成 1，就把这段代码编进来；没定义就整个丢掉。<strong>这就是"把没用的功能编译掉、省空间"的机制</strong>。</p>
+
+<div class="warn"><strong>新手最大误区</strong>：以为 <code>CONFIG_GPIO=y</code> 写进 <code>prj.conf</code> 就算"定义了"它。不对——第①步没定义过的符号，你在 <code>prj.conf</code> 里写它，Kconfig 只会打一条警告（"attempt to assign to undefined symbol"）然后当没看见。所以排查"我明明写了为什么没生效"时，第一步永远是去查<strong>这个符号到底定义在哪、存不存在</strong>（用 <a href="https://docs.zephyrproject.org/latest/kconfig.html">Kconfig 搜索页</a>）。</div>
+
+<h2>4 · 你现在最该记住的一张表</h2>
+<table>
+  <thead>
+    <tr><th>角色</th><th>文件</th><th>动作</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>定义者</td><td><code>Kconfig</code> 文件</td><td>声明符号：类型、提示、默认、依赖</td></tr>
+    <tr><td>选择者</td><td><code>_defconfig</code> / <code>prj.conf</code></td><td>赋值 <code>CONFIG_XXX=y</code></td></tr>
+    <tr><td>计算者</td><td>Kconfig 工具</td><td>合并、默认、依赖、合法性检查</td></tr>
+    <tr><td>产出</td><td><code>.config</code> / <code>autoconf.h</code></td><td>最终配置（人读 / 喂编译器）</td></tr>
+    <tr><td>消费</td><td>C 源码</td><td><code>#ifdef CONFIG_XXX</code></td></tr>
+  </tbody>
+</table>
+
+<h2>5 · 精读推荐（本课的原始资料）</h2>
+<ul>
+  <li><strong>必读</strong>：官方 <a href="https://docs.zephyrproject.org/latest/build/kconfig/index.html">Configuration System (Kconfig)</a> 首页——只有几段话，本课内容就是它的中文压缩 + 图解。读一遍原文，你会发现我讲的每一点都能在原文找到出处。</li>
+  <li><strong>延伸（第 5 课主料，可先扫一眼）</strong>：<a href="https://docs.zephyrproject.org/latest/build/kconfig/setting.html">Setting Kconfig configuration values</a>——看 "The Initial Configuration" 一节，讲 <code>_defconfig</code> 和 <code>prj.conf</code> 怎么合并、谁优先。</li>
+  <li><strong>随手查</strong>：<a href="https://docs.zephyrproject.org/latest/kconfig.html">Kconfig 搜索页</a>——以后写 <code>prj.conf</code> 前先查符号存不存在。</li>
+</ul>
+
+<h2>6 · 小测验（凭记忆回答，再点选项看反馈）</h2>
+<div class="quiz">
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q1</p>
+    <p class="qtext">你在 prj.conf 里写 CONFIG_GPIO=y，这件事的角色是？</p>
+    <div class="choices">
+      <button class="choice">A. 定义 GPIO 这个新符号</button>
+      <button class="choice">B. 给已定义的符号赋值</button>
+      <button class="choice">C. 直接修改 GPIO 驱动源码</button>
+      <button class="choice">D. 生成 autoconf.h 头文件</button>
+    </div>
+    <p class="feedback">B。符号必须先由某个 Kconfig 文件定义，prj.conf 只是选择/赋值。定义（A）是第①步的事，生成 autoconf.h（D）是构建工具的事。</p>
+  </div>
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q2</p>
+    <p class="qtext">autoconf.h 的作用是？</p>
+    <div class="choices">
+      <button class="choice">A. 给人看的配置说明文档</button>
+      <button class="choice">B. 给 C 编译器用的配置头文件</button>
+      <button class="choice">C. 记录每次构建的日志文件</button>
+      <button class="choice">D. 描述板子硬件的设备树文件</button>
+    </div>
+    <p class="feedback">B。autoconf.h 是构建生成的、含 #define CONFIG_XXX 的头文件，喂给 C 编译器/代码用（第④→⑤步的出口）。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q3</p>
+    <p class="qtext">一个符号要想被你在 prj.conf 里设置，它必须满足？</p>
+    <div class="choices">
+      <button class="choice">A. 已被某处 Kconfig 文件定义</button>
+      <button class="choice">B. 类型必须是 bool</button>
+      <button class="choice">C. 位于 drivers 目录之下</button>
+      <button class="choice">D. 必须带 help 帮助文本</button>
+    </div>
+    <p class="feedback">A。定义存在是前提；没定义过的符号写了只会得到警告。类型（B）、位置（C）、帮助文本（D）都不是必要条件。</p>
+  </div>
+
+  <div class="question" data-correct="2">
+    <p class="qnum">Q4</p>
+    <p class="qtext">下列哪个文件是"构建生成的"，而不是"人写的"？</p>
+    <div class="choices">
+      <button class="choice">A. prj.conf 和 Kconfig</button>
+      <button class="choice">B. prj.conf 和 _defconfig</button>
+      <button class="choice">C. .config 和 autoconf.h</button>
+      <button class="choice">D. Kconfig 和 _defconfig</button>
+    </div>
+    <p class="feedback">C。.config 与 autoconf.h 都在 build/ 里由构建生成。prj.conf、_defconfig、Kconfig 都是人写的（输入）。</p>
+  </div>
+
+  <button class="reset">重做本测验</button>
+</div>
+
+<h2>7 · 下一步</h2>
+<p>你已经在心里装好了整条流水线。下一课我们走进第①步，认识符号本身：<code>bool / int / string / hex</code> 四种类型、<code>default</code> 默认值、<code>help</code> 文本，以及"可见符号 / 不可见符号"这个贯穿全课程的关键区别。</p>
+
+<div class="note"><strong>有不明白的地方？随时问我</strong>——我是你的老师，可以就本课任何一点展开讲、换例子、画更细的图。也别怕问"为什么"，那正是建立深层理解的方式。下一课开始前，若你手边有 Zephyr 源码，翻任意一个 <code>drivers/*/Kconfig</code> 看一眼，会很有帮助。</div>
+
+<footer>Kconfig 教学工作区 · 第 1 课 · 配套参考：<a href="../reference/01-配置流水线地图.html">配置流水线地图</a> · 本课数据来源：<a href="https://docs.zephyrproject.org/latest/build/kconfig/index.html">Zephyr Docs · Configuration System</a></footer>
+
+</body>
+</html>

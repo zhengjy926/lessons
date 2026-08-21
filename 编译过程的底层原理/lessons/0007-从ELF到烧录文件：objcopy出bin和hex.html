@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 7 课 · 从 ELF 到烧录文件：objcopy 出 bin/hex</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0007 · 编译过程的底层原理（主线扩展）</p>
+  <h1>从 ELF 到烧录文件：objcopy 出 bin/hex</h1>
+  <p class="sub">链接出 <code>.elf</code> 之后怎么变成下载器要的 <code>.bin</code>/<code>.hex</code>？三种格式的本质、地址映射、校验和，一次讲清。</p>
+  <p class="meta">预计 20 分钟 · 需要终端 · 前置：<a href="0006-链接与链接脚本.html">第 6 课</a> · 术语见 <a href="../reference/02-术语表.html">术语表</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：你能用 <code>objcopy</code>（Keil 里用 <code>fromelf</code>）把链接好的 <code>.elf</code> 转成烧录文件，并解释 bin 和 hex 的本质区别、为什么 <code>.bss</code> 不出现在 bin 里、以及 hex 每行末尾那两位校验和是怎么来的。</div>
+
+<h2>1 · 为什么链接出 <code>.elf</code> 还不够？</h2>
+<p>第 6 课链接产出 <code>app.elf</code>。但 <code>.elf</code> 是个"胖容器"——里面除了固件内容，还装着符号表、节头表、调试信息这些<strong>开发用元数据</strong>。烧录器/下载器（ST-Link、J-Link）真正要烧进 Flash 的，只是其中的<strong>内容部分</strong>。于是需要最后一步转换。</p>
+<table>
+  <thead><tr><th>格式</th><th>本质</th><th>典型用途</th></tr></thead>
+  <tbody>
+    <tr><td><code>.elf</code></td><td>完整容器：内容 + 符号 + 调试 + 目录</td><td>开发、调试（GDB、map）</td></tr>
+    <tr><td><code>.bin</code></td><td>纯原始字节，<strong>无任何地址信息</strong></td><td>从固定地址连续烧录（STM32 从 0x08000000）</td></tr>
+    <tr><td><code>.hex</code> (Intel HEX)</td><td>文本：每行 = 地址 + 数据 + 校验和</td><td>地址分散/带校验的烧录，OTA 升级包常用</td></tr>
+  </tbody>
+</table>
+<div class="note"><strong>一句话记忆</strong>：<code>.elf</code> 是"工程图纸 + 建材"；<code>.bin</code> 是"只打包建材、告诉你从第 0 格开始放"；<code>.hex</code> 是"每箱建材都贴着门牌号（地址）"。</div>
+
+<h2>2 · 动手①：objcopy 出 <code>.bin</code></h2>
+<p>用第 6 课的 <code>labs/0006/app.elf</code>：</p>
+<pre><code>llvm-objcopy -O binary app.elf app.bin</code></pre>
+<p>先看体积差距（这是最直观的震撼）：</p>
+<pre><code>app.elf 大小: 132008 字节    <span class="cmt">← 符号/调试/目录全在里面</span>
+app.bin 大小:     54 字节    <span class="cmt">← 真正要烧进 Flash 的内容</span></code></pre>
+<p>看 <code>app.bin</code> 前 16 个字节——正是第 6 课那个向量表：</p>
+<pre><code>00 50 00 20  |  19 00 00 08  |  10 00 00 00  01 00 00 00
+└─ 0x20005000 ┘  └─ 0x08000019 ┘  └─ .ARM.exidx（异常展开表）┘
+  初始栈指针      Reset_Handler(Thumb位=1)</code></pre>
+<div class="warn"><strong>关键理解</strong>：<code>.bin</code> 是从 <code>0x08000000</code> 开始、按地址<strong>连续排列</strong>的字节流。<strong>它自己不携带任何地址</strong>——烧录器假设"文件第 0 字节烧到起始地址，第 1 字节烧到起始地址+1…"。所以 STM32 烧 bin 时，下载器会问你要"起始地址"，通常就是 <code>0x08000000</code>。</div>
+
+<h2>3 · 动手②：objcopy 出 <code>.hex</code></h2>
+<pre><code>llvm-objcopy -O ihex app.elf app.hex</code></pre>
+<p><code>app.hex</code> 是纯文本，逐行看（这是真实输出）：</p>
+<pre><code>:020000040800F2            <span class="cmt">← 类型 04：扩展线性地址，基址高16位 = 0x0800</span>
+:08000000005000201900000867  <span class="cmt">← 类型 00：8 字节数据 @ 0x08000000（向量表）</span>
+:1000080010000000010000002600000001000000B0  <span class="cmt">← 16 字节 @ 0x08000008</span>
+:1000180000F002F8FEE7D4D481B00020009040F24E  <span class="cmt">← 16 字节 @ 0x08000018（.text）</span>
+:0E0028000002C2F200022A21116001B07047EE  <span class="cmt">← 14 字节 @ 0x08000028</span>
+:0400000508000019D6        <span class="cmt">← 类型 05：起始地址 = 0x08000019（入口）</span>
+:00000001FF               <span class="cmt">← 类型 01：文件结束</span></code></pre>
+<p>每条记录的结构（冒号开头）：</p>
+<table>
+  <thead><tr><th>字段</th><th>字节数</th><th>例子</th></tr></thead>
+  <tbody>
+    <tr><td>长度</td><td>1</td><td><code>08</code>（本行 8 字节数据）</td></tr>
+    <tr><td>地址</td><td>2</td><td><code>0000</code>（段内偏移，配合类型 04 的基址）</td></tr>
+    <tr><td>类型</td><td>1</td><td><code>00</code>数据 / <code>04</code>扩展地址 / <code>05</code>起始 / <code>01</code>结束</td></tr>
+    <tr><td>数据</td><td>长度个</td><td>真正的字节</td></tr>
+    <tr><td>校验和</td><td>1</td><td><code>67</code>（见下）</td></tr>
+  </tbody>
+</table>
+<div class="note"><strong>校验和怎么算</strong>：让"长度+地址+类型+数据"的所有字节相加，取低 8 位，再取补码（即加起来应为 0）。以第一行 <code>:020000040800F2</code> 为例：<code>02+00+00+04+08+00 = 0x0E</code>，校验和 = <code>0x100 - 0x0E = 0xF2</code> ✓。烧录器用它对每行做完整性检查，坏行会报错。</div>
+
+<h2>4 · 动手③：Keil 工具链的 <code>fromelf</code>（对照）</h2>
+<p>你的 Keil/Arm Compiler 环境里，等价命令是 <code>fromelf</code>（来自 <code>D:\Arm\ArmCompilerforEmbedded6.24\bin</code>）：</p>
+<pre><code>fromelf --bin  --output=app.bin  app.elf   <span class="cmt">← 出纯二进制</span>
+fromelf --i32  --output=app.hex  app.elf   <span class="cmt">← 出 Intel HEX</span>
+fromelf --text -c -d -s app.elf            <span class="cmt">← 反汇编+数据+符号（看代码/查 map）</span></code></pre>
+<div class="warn"><strong>注意</strong>：本机 <code>fromelf</code> 因未配置 <code>ARMLMD_LICENSE_FILE</code> 报 <code>Q9555E</code>（与 armclang 同源许可证问题），所以课程演示用等价的 <code>llvm-objcopy</code>。两者产出的 bin/hex 完全通用。你在 Keil 环境里用上面的 <code>fromelf</code> 命令即可。</div>
+
+<h2>5 · 关键理解：谁进 bin，谁不进？</h2>
+<p>objcopy 把 <strong>所有"要驻留内存"（A 标志）的 section</strong> 按地址连续拼进 bin：<code>.isr_vector</code> + <code>.ARM.exidx</code> + <code>.text</code> + <code>.rodata</code> + <code>.data</code> 的<strong>初始值（LMA）</strong>。</p>
+<p><strong>不进的</strong>：</p>
+<ul>
+  <li><code>.bss</code>（NOBITS，第 5 课讲过：不占 Flash，运行时清零）——所以 bin 里没有它</li>
+  <li><code>.symtab</code>/<code>.strtab</code>/<code>.comment</code> 等元数据——只是开发信息</li>
+</ul>
+<p>这也解释了 elf(132008) 和 bin(54) 的巨大差距：绝大多数体积是符号表和调试信息，<strong>固件真正的内容只有几十字节</strong>。</p>
+<div class="tip"><strong>嵌入式日常</strong>：什么时候用哪个？① 内部量产/ST-Link 下载 → <code>.bin</code> 最省事（从 0x08000000 烧）；② 需要校验、地址分散、OTA 分包 → <code>.hex</code>（自带地址+校验和）；③ 调试 → 始终用 <code>.elf</code>（GDB 要符号）。</div>
+
+<h2>6 · 实操细节（避开常见的坑）</h2>
+<ul>
+  <li><strong>起始地址</strong>：烧 <code>.bin</code> 时下载器要求指定地址，STM32 默认 <code>0x08000000</code>。烧错地址 = 板子不跑。</li>
+  <li><strong>空洞与对齐</strong>：如果链接脚本在 Flash 里留了空洞（某段不连续），bin 会以 <code>0x00</code> 填充（或用 <code>--gap-fill 0xff</code>）。hex 则不受影响（每行自带地址）。</li>
+  <li><strong>只取指定段</strong>：可以用 <code>-j .text</code> 只导出某个 section，比如只升级引导程序。</li>
+  <li><strong>校验</strong>：烧完用 <code>objcopy -I binary -O ihex app.bin /tmp/t.hex</code> 之类反向转换对比，确认内容一致。</li>
+</ul>
+
+<h2>7 · 实战选择：到底烧 bin 还是 hex？</h2>
+<p>两种都能烧，没有绝对的"正确"，取决于场景。判断原则一句话：<strong>调试用 <code>.elf</code>/<code>.axf</code>，发布用 <code>.hex</code>（首选）或 <code>.bin</code>（配明确地址），OTA 用 <code>.bin</code></strong>。</p>
+<table>
+  <thead><tr><th>文件</th><th>特点</th><th>典型用途</th></tr></thead>
+  <tbody>
+    <tr><td><code>.elf</code> / <code>.axf</code></td><td>带符号表 + 调试信息</td><td>Keil/J-Link 调试烧录（断点、单步都靠它）</td></tr>
+    <tr><td><code>.hex</code></td><td>文本，每行自带<strong>地址 + 校验和</strong></td><td>量产/下载器烧录首选（ST-Link Utility、CubeProgrammer）</td></tr>
+    <tr><td><code>.bin</code></td><td>纯字节，无地址无校验</td><td>OTA 升级、地址固定且连续的裸烧</td></tr>
+  </tbody>
+</table>
+
+<h3>三个关键问题帮你决策</h3>
+<ul>
+  <li><strong>要不要手动填地址？</strong> <code>.hex</code> 每行自带地址 → 下载器自动放置、不用管；<code>.bin</code> 没有地址 → 必须指定起始地址（STM32 通常 <code>0x08000000</code>），填错 = 板子不跑。</li>
+  <li><strong>要不要完整性校验？</strong> <code>.hex</code> 每行有校验和，能检测坏行 → 更安全；<code>.bin</code> 没有校验，烧进去才知道对不对。</li>
+  <li><strong>内容是否连续？</strong> <code>.hex</code> 地址可分散（如 App + 配置区）；<code>.bin</code> 必须连续，空洞会以 0x00/0xFF 填充。</li>
+</ul>
+
+<div class="tip"><strong>STM32 实战建议</strong>：
+① <strong>开发调试</strong> → 直接用 <code>.axf</code>/<code>.elf</code>（Keil 的 Debug 按钮烧的就是它，因为要符号表）；
+② <strong>发布固件</strong>（产线/客户）→ <strong>优先 <code>.hex</code></strong>，免填地址、自带校验，出错率最低；
+③ <strong>OTA 升级包</strong> → 用 <code>.bin</code>，最小净镜像、App 按固定偏移写入；
+④ <strong>J-Link 命令行</strong> → <code>JLinkExe</code> 烧 <code>.hex</code> 最省事；烧 <code>.bin</code> 要写 <code>loadbin file.bin 0x08000000</code>。</div>
+
+<h2>8 · 精读推荐</h2>
+<ul>
+  <li><strong>必读</strong>：<a href="https://www.man7.org/linux/man-pages/man1/objcopy.1.html">objcopy(1) man page</a> —— 全部选项（<code>-O</code>/<code>-j</code>/<code>--gap-fill</code> 等）。</li>
+  <li><strong>格式规范</strong>：<a href="https://en.wikipedia.org/wiki/Intel_HEX">Intel HEX 格式（Wikipedia）</a> —— 记录类型与校验和的权威说明。</li>
+  <li><strong>ARM 对照</strong>：Arm Compiler 文档里的 <a href="https://developer.arm.com/documentation/100748">fromelf 章节</a> —— Keil 工具的选项。</li>
+</ul>
+
+<h2>9 · 小测验（凭记忆回答）</h2>
+<div class="quiz">
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q1</p>
+    <p class="qtext"><code>.bin</code> 文件本质上是什么？</p>
+    <div class="choices">
+      <button class="choice">A. 纯原始字节流</button>
+      <button class="choice">B. 带地址文本表</button>
+      <button class="choice">C. 带符号的容器</button>
+      <button class="choice">D. 加密压缩文件</button>
+    </div>
+    <p class="feedback">A。bin 只是连续字节，不含地址/符号/校验信息；烧录器按"从起始地址开始逐个放"来写。</p>
+  </div>
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q2</p>
+    <p class="qtext">Intel HEX 里，每条记录末尾的 2 个十六进制字符是？</p>
+    <div class="choices">
+      <button class="choice">A. 数据长度</button>
+      <button class="choice">B. 校验和值</button>
+      <button class="choice">C. 地址高位</button>
+      <button class="choice">D. 记录类型</button>
+    </div>
+    <p class="feedback">B。校验和让"长度+地址+类型+数据"各字节和（低8位）补成 0，烧录器据此检测每行是否被破坏。</p>
+  </div>
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q3</p>
+    <p class="qtext">objcopy 出 bin 时，下面哪个内容不会进 bin？</p>
+    <div class="choices">
+      <button class="choice">A. 向量表和代码</button>
+      <button class="choice">B. 未初始化变量</button>
+      <button class="choice">C. 只读常量数据</button>
+      <button class="choice">D. 已初始化变量</button>
+    </div>
+    <p class="feedback">B。.bss（未初始化变量）是 NOBITS，不占 Flash、文件里没有字节，所以 bin 里没有它；它运行时才在 RAM 里被清零。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q4</p>
+    <p class="qtext">烧 <code>.bin</code> 时，烧录器如何决定每个字节放哪？</p>
+    <div class="choices">
+      <button class="choice">A. 按文件偏移定地址</button>
+      <button class="choice">B. 按每行自带地址放</button>
+      <button class="choice">C. 按符号表查找位置</button>
+      <button class="choice">D. 按链接脚本来分配</button>
+    </div>
+    <p class="feedback">A。bin 没有地址信息，烧录器从你指定的起始地址（STM32 通常是 0x08000000）按文件偏移逐个放。</p>
+  </div>
+
+  <button class="reset">重做本测验</button>
+</div>
+
+<h2>10 · 下一步</h2>
+<ul>
+  <li><strong>动手任务</strong>：在 <code>labs/0006</code> 重跑 <code>objcopy -O binary</code> 和 <code>-O ihex</code>，用 <code>xxd</code>/<code>Format-Hex</code> 对照 bin 与 elf 的 <code>llvm-readelf -x .isr_vector</code>；再试试 <code>--gap-fill</code> 和 <code>-j .text</code>。</li>
+  <li><strong>主线至此共 7 课</strong>（0001 总览 → 0002 前端 → 0003 优化器 → 0004 后端 → 0005 ELF → 0006 链接 → 0007 出烧录文件），一条线从 <code>.c</code> 走到 Flash。还想深入的话，可选：LTO 链接期优化、OTA 差分包、bin 反汇编校验等。</li>
+</ul>
+
+<div class="note"><strong>向老师提问</strong>：比如"为什么有的 hex 用类型 02 而不是 04"、"bin 怎么处理 Flash 空洞"、"-O binary 到底拷贝哪些 section"，直接问我（Copilot）。</div>
+
+<footer>
+  <p><a href="00-索引.html">课程索引</a> · <a href="0006-链接与链接脚本.html">上一课</a> · <a href="../reference/01-编译流水线地图.html">流水线地图</a> · <a href="../reference/02-术语表.html">术语表</a> · 动手代码在 <code>labs/0006/</code></p>
+</footer>
+
+</body>
+</html>

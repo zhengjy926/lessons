@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 2 课 · 变量与作用域：CMakeLists.txt 是脚本程序</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0002 · CMake 教学工作区</p>
+  <h1>变量与作用域：CMakeLists.txt 是脚本程序</h1>
+  <p class="sub">第 1 课我们知道了 CMake 在"配置阶段"读 CMakeLists.txt。现在撕开看：它读的其实是一段<strong>会执行的脚本代码</strong>，而变量是它的基本单位。</p>
+  <p class="meta">预计 25 分钟 · 需要终端 · 已同步 <a href="../reference/02-CMake术语表.html">术语表</a> 与 <a href="../reference/01-构建系统概念地图.html">概念地图</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：学完你能读懂任何一份 CMakeLists.txt 里的变量操作，并且当它"不按你想的来"时，知道该往哪看（解引用时机、作用域、缓存）。<code>message()</code> 从此成为你的望远镜。</div>
+
+<h2>1 · 原理核心：CMakeLists.txt 是"配置期执行"的脚本</h2>
+<p>很多新手把 CMakeLists.txt 当成"配置文件"，像 JSON 那样被解析。这是错的——<strong>它是一段脚本程序</strong>，由 CMake 在<strong>配置阶段</strong>逐行执行（还记得第 1 课的两阶段模型吗？<code>cmake -S . -B build</code> 就是在跑这段脚本）。</p>
+
+<div class="pipeline">
+  <div class="pipe-stage"><div class="st">配置阶段</div><div class="io">cmake 逐行执行 CMakeLists.txt</div><div class="tool">变量、函数、if、add_* 命令</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">生成的构建脚本</div><div class="io">build.ninja 等</div><div class="tool">配置期产出的"结果"</div></div>
+</div>
+
+<p>所以 CMakeLists.txt 里有 <code>set</code>（赋值）、<code>message</code>（打印）、<code>if</code>（条件）、<code>function</code>（函数）——它是货真价实的编程语言，只是长得像命令集合。这门语言里，<strong>变量是核心</strong>。配置阶段结束时，这段脚本"跑完了"，它设定的变量大多随之消失（除非进了缓存）。</p>
+
+<p>权威出处：官方 <a href="https://cmake.org/cmake/help/latest/manual/cmake-language.7.html">cmake-language(7) 手册</a> 开篇即说明 CMake 是一门 scripting language，脚本在配置阶段被解释执行。</p>
+
+<h2>2 · 变量三件套：set() / ${} / message()</h2>
+<pre><code>set(MY_NAME "world")            <span class="cmt"># 赋值：set(变量名 值)</span>
+message(STATUS "Hi, ${MY_NAME}")  <span class="cmt"># 打印；${变量名} 是"解引用"</span></code></pre>
+
+<ul>
+  <li><strong>set()</strong>：给变量赋值。值是<strong>字符串</strong>（CMake 里一切都是字符串）。</li>
+  <li><strong>${VAR}</strong>：解引用——把变量的值"粘"进当前命令的参数里。</li>
+  <li><strong>message()</strong>：打印。加 <code>STATUS</code> 前缀会输出成 <code>-- xxx</code>（配置时你能看到）。这是调试 CMake 脚本的<strong>唯一望远镜</strong>，遇到"为什么不是我想的"就打印它。</li>
+</ul>
+
+<div class="note"><strong>小知识：列表其实也是字符串</strong>：<code>set(SOURCES a.c b.c c.c)</code> 里的多个参数会被合并成一个字符串 <code>a.c;b.c;c.c</code>（分号分隔）。所以"列表"只是一个含分号的字符串。理解这点，很多诡异行为就通了。</div>
+
+<h2>3 · 关键认知：${} 是"静态替换"，发生在读到那一行时</h2>
+<p>这是本课最重要的一点，也是新手最大的认知拐点：</p>
+<pre><code>set(A "hello")
+set(B "${A} world")   <span class="cmt"># ← 执行到这一行时，A 还是 "hello"</span>
+set(A "changed")
+message(STATUS "B = ${B}")   <span class="hl"># → B = hello world</span></code></pre>
+
+<p>${A} 不是"指针"，也不是"运行时取最新值"——它是在<strong>该行被解释的那一刻</strong>，把当时的字符串值直接替换进去。所以 <code>B</code> 从创建那一刻起就固定是 <code>hello world</code>，之后 <code>A</code> 改成什么，<code>B</code> 都不受影响。</p>
+
+<div class="warn"><strong>最坑的坑：引用未定义的变量 → 空字符串，且不报错</strong>。比如函数里用了 <code>${MY_NAME}</code> 但根本没定义它，CMake 不会警告，而是安静地把空字符串替换进去（我们验证实验时，<code>GREETING</code> 就因此打出了"你好，！"）。所以当你看到"变量为空"却找不到原因时，检查：拼写？解引用时机？作用域？</div>
+
+<h2>4 · 普通变量 vs 缓存变量：两种"寿命"</h2>
+<p>第 1 课我们见过 <code>CMakeCache.txt</code>。缓存变量就是"<strong>住在缓存文件里的变量</strong>"，寿命跨配置期；普通变量则只在<strong>当次配置的内存里</strong>存在。这张表是核心：</p>
+
+<table>
+  <thead>
+    <tr><th></th><th>普通变量</th><th>缓存变量</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>存哪</td><td>当次配置的内存</td><td><code>CMakeCache.txt</code></td></tr>
+    <tr><td>跨配置期保留？</td><td>否（下次配置重新算）</td><td>是（除非删除/覆盖）</td></tr>
+    <tr><td>怎么设</td><td><code>set(VAR val)</code></td><td><code>set(VAR val CACHE STRING "说明")</code> 或命令行 <code>-DVAR=val</code></td></tr>
+    <tr><td>典型用途</td><td>脚本内的临时值</td><td>用户选项、编译器路径、探测结果</td></tr>
+  </tbody>
+</table>
+
+<p>命令行 <code>-DVAR=val</code> 是用户<strong>从外部改配置</strong>的标准方式（对应第 1 课"配置期决定"的思想）。我们实验里：</p>
+<pre><code><span class="cmt"># 第一次配置：缓存里写入 BUILD_MODE=debug</span>
+cmake -S . -B build
+<span class="cmt"># 再次配置：-D 覆盖 → 缓存变成 release</span>
+cmake -S . -B build -DBUILD_MODE=release</code></pre>
+<p>配置后打开 <code>build/CMakeCache.txt</code>，你能看到 <code>BUILD_MODE:STRING=release</code> 一行——它<strong>持久化</strong>了。这就是"配置期决定、缓存记忆"的实证。</p>
+
+<h2>5 · 作用域：变量在哪里可见</h2>
+<p>变量不是全局的。CMake 有两种作用域，记一句话：<strong>父 → 子自动可见，子 → 父必须显式 <code>PARENT_SCOPE</code></strong>。</p>
+
+<h3>函数作用域</h3>
+<pre><code>function(make_greeting OUT_VAR)
+  set(${OUT_VAR} "你好，${MY_NAME}！" PARENT_SCOPE)   <span class="cmt"># 写入"父作用域"</span>
+endfunction()
+
+make_greeting(GREETING)
+message(STATUS "GREETING = ${GREETING}")   <span class="cmt"># → 有值（PARENT_SCOPE 传出来了）</span>
+
+function(try_leak)
+  set(LEAKED "函数内变量")
+endfunction()
+try_leak()
+message(STATUS "LEAKED = '${LEAKED}'")     <span class="cmt"># → 空（没加 PARENT_SCOPE，不泄漏）</span></code></pre>
+<p>函数内的变量默认是局部的，函数返回即消失。想"带一个值出来"，就得用 <code>PARENT_SCOPE</code> 显式写回。这是 CMake 函数"返回值"的实现方式（没有 return 语句）。</p>
+
+<div class="note"><strong>为什么是 <code>${OUT_VAR}</code> 而不是 <code>OUT_VAR</code>？</strong>：<code>set()</code> 的第一个参数是"<strong>变量名的字符串</strong>"，不是"变量"。函数里我们想创建的变量名是调用者传来的 <code>GREETING</code>，而它"住在"形参 <code>OUT_VAR</code> 里——所以要解引用 <code>${OUT_VAR}</code> 把名字掏出来：<code>set(${OUT_VAR} ...)</code> 展开后就是 <code>set(GREETING ...)</code>。若写成 <code>set(OUT_VAR ...)</code>，会创建一个<strong>字面名叫 <code>OUT_VAR</code></strong> 的变量（名字错了）。这叫<strong>间接引用（indirection）</strong>：函数不知道调用者想要什么变量名，由调用者把名字当字符串传进来——这正是 CMake 函数"返回值"的标准手法。</div>
+
+<h3>目录作用域</h3>
+<p>每个 <code>CMakeLists.txt</code>（通过 <code>add_subdirectory</code> 引入的子目录）也是一个作用域：</p>
+<pre><code><span class="cmt"># 根目录</span>
+set(ROOT_VAR "来自根目录")
+add_subdirectory(sub)
+message(STATUS "[root] SUB_VAR = '${SUB_VAR}'")   <span class="cmt"># → 空（子目录设的，根看不到）</span></code></pre>
+<pre><code><span class="cmt"># sub/CMakeLists.txt</span>
+message(STATUS "[sub] ROOT_VAR = ${ROOT_VAR}")    <span class="cmt"># → 能看到（父→子自动可见）</span>
+set(SUB_VAR "来自子目录")
+set(PUSHED "推到父目录" PARENT_SCOPE)              <span class="cmt"># 想往上传，也得 PARENT_SCOPE</span></code></pre>
+
+<div class="note"><strong>记忆口诀</strong>：作用域像"父给子传家宝"——往下传免费，往上要亲自递（<code>PARENT_SCOPE</code>）。子目录的细节（如何用 <code>add_subdirectory</code> 组织工程）第 4 课深入，本课先建立模型。</div>
+
+<h2>6 · 动手：运行 labs/0002</h2>
+<p>示例已放在 <code>labs/0002/</code>（根目录 + <code>sub/</code> 子目录），它把本课所有点都演示了。执行：</p>
+<pre><code>cd f:\note\CMake\labs\0002
+cmake -S . -B build -G Ninja</code></pre>
+<p>你会看到配置输出（与下面一致）：</p>
+<pre><code>-- B = hello world          <span class="cmt">← ${} 静态替换的实证（A 后来改成 changed 也不影响 B）</span>
+-- A = changed
+-- SOURCES = main.c
+-- BUILD_MODE = debug       <span class="cmt">← 缓存变量默认值</span>
+-- → 非发布模式
+-- GREETING = 你好，world！  <span class="cmt">← 函数用 PARENT_SCOPE 把值传出来</span>
+-- LEAKED = ''              <span class="cmt">← 函数内变量不泄漏</span>
+-- [root] ROOT_VAR = 来自根目录
+-- [sub] 能看到父目录的 ROOT_VAR = 来自根目录   <span class="cmt">← 父→子可见</span>
+-- [root] SUB_VAR = ''      <span class="cmt">← 子→父不可见</span>
+-- [root] PUSHED = '推到父目录'  <span class="cmt">← 除非 PARENT_SCOPE</span></code></pre>
+
+<p>然后亲手做两个小实验：</p>
+<ol>
+  <li><code>cmake -S . -B build -DBUILD_MODE=release</code> 再跑一次，看 <code>BUILD_MODE</code> 变成 release，然后打开 <code>build/CMakeCache.txt</code> 找到那一行。</li>
+  <li>把根 CMakeLists.txt 里 <code>set(MY_NAME "world")</code> 这行删掉再配置——看 <code>GREETING</code> 变成"你好，！"（空变量陷阱的现场！）</li>
+</ol>
+
+<h2>7 · 精读推荐（本课的原始资料）</h2>
+<ul>
+  <li><strong>必读</strong>：官方 <a href="https://cmake.org/cmake/help/latest/manual/cmake-language.7.html">cmake-language(7)</a> —— 变量解引用（"Variable References"一节）与作用域（"Scopes"一节）的权威定义，本课就是它的中文压缩版。</li>
+  <li><strong>命令参考</strong>：<a href="https://cmake.org/cmake/help/latest/command/set.html">set()</a>（普通/缓存/PARENT_SCOPE 三种用法）、<a href="https://cmake.org/cmake/help/latest/command/message.html">message()</a>。</li>
+</ul>
+
+<h2>8 · 小测验（凭记忆回答，再点选项看反馈）</h2>
+<div class="quiz">
+
+  <div class="question" data-correct="2">
+    <p class="qnum">Q1</p>
+    <p class="qtext"><code>set(A "x")</code> 之后又 <code>set(A "y")</code>，再 <code>message("${A}")</code> 输出？</p>
+    <div class="choices">
+      <button class="choice">A. 输出 x</button>
+      <button class="choice">B. 输出 xy</button>
+      <button class="choice">C. 输出 y</button>
+      <button class="choice">D. 报错，A 重复定义</button>
+    </div>
+    <p class="feedback">C。后一次 set 覆盖前一次，变量是普通赋值语义，重复定义不报错。</p>
+  </div>
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q2</p>
+    <p class="qtext"><code>set(A "hi")</code>；<code>set(B "${A}!")</code>；<code>set(A "bye")</code>。此时 B 的值是？</p>
+    <div class="choices">
+      <button class="choice">A. 值是 bye!</button>
+      <button class="choice">B. 值是 hi!</button>
+      <button class="choice">C. 值是空字符串</button>
+      <button class="choice">D. 值是 "hi" 两个单词</button>
+    </div>
+    <p class="feedback">B。${} 在 set(B ...) 那一行被读到时就已替换成当时 A 的值 "hi"，之后 A 怎么变都不影响 B。这是本课最重要的认知。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q3</p>
+    <p class="qtext">函数内 <code>set(X "v")</code>（不加 PARENT_SCOPE），函数返回后外面读 X？</p>
+    <div class="choices">
+      <button class="choice">A. 读到空，函数内变量不外泄</button>
+      <button class="choice">B. 读到 v，因为设过了</button>
+      <button class="choice">C. 读到报错，说未定义</button>
+      <button class="choice">D. 读到函数名 X</button>
+    </div>
+    <p class="feedback">A。函数变量默认局部，返回即消失；外部读到的是空字符串（且不报错）。要传出去必须 PARENT_SCOPE。</p>
+  </div>
+
+  <div class="question" data-correct="3">
+    <p class="qnum">Q4</p>
+    <p class="qtext">根目录 <code>add_subdirectory(sub)</code>，sub 里 <code>set(V "1")</code>。根目录能读到 V 吗？</p>
+    <div class="choices">
+      <button class="choice">A. 能，子目录设的自动可见</button>
+      <button class="choice">B. 能，但只在构建阶段</button>
+      <button class="choice">C. 不能，还会报错</button>
+      <button class="choice">D. 不能，除非 sub 用 PARENT_SCOPE</button>
+    </div>
+    <p class="feedback">D。父→子自动可见，子→父必须 PARENT_SCOPE。口诀：往下传免费，往上要亲自递。</p>
+  </div>
+
+</div>
+
+<div class="q-callout note"><strong>有问题就问</strong>：变量解引用时机、作用域这两块是 CMake 最容易绕晕的地方，任何一点卡住都值得停下来问清楚。下一课进入 <strong>Target 与 Modern CMake</strong>——从"变量思维"升级到"目标思维"，那才是现代 CMake 的地基。</div>
+
+<footer>
+  <p>CMake 教学工作区 · <a href="../reference/01-构建系统概念地图.html">概念地图</a> · <a href="../reference/02-CMake术语表.html">术语表</a> · 动手实验在 <code>labs/0002/</code></p>
+</footer>
+
+</body>
+</html>

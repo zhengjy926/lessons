@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>参考 02 · 符号与类型速查</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Reference · 参考文档</p>
+  <h1>符号与类型速查</h1>
+  <p class="sub">一个 Kconfig 定义能写什么、四种类型各长什么样、怎么判断可见性。写 Kconfig 时随时回来查。</p>
+  <p class="meta">配套课程：<a href="../lessons/0002-符号与类型.html">第 2 课 · 符号与类型</a> · 上游文档：<a href="https://docs.zephyrproject.org/latest/build/kconfig/tips.html">Kconfig Tips</a> 与 <a href="https://www.kernel.org/doc/html/latest/kbuild/kconfig-language.html">kconfig-language</a></p>
+</header>
+
+<h2>一个符号定义的"解剖"</h2>
+<pre><code>config FOO                      <span class="cmt"># 关键字 + 符号名（最终变成 CONFIG_FOO）</span>
+    bool "Enable foo"           <span class="cmt"># 类型 + （简写的）提示文本</span>
+    default y                   <span class="cmt"># 默认值（用户没改时生效）</span>
+    depends on BAR              <span class="cmt"># 依赖（条件不满足则隐藏/不合法）—— 第 3 课</span>
+    help                        <span class="cmt"># 帮助文本：此后缩进更深的行都属于它</span>
+      This option enables the foo driver.</code></pre>
+<p>一个定义 = <strong>类型</strong>（必填）+ <strong>提示 prompt</strong>（可选）+ <strong>默认 default</strong>（可选）+ <strong>依赖 depends on</strong>（可选）+ <strong>帮助 help</strong>（可选）。其中"有没有提示"决定了符号可不可见——见下文。</p>
+
+<h2>四种类型对照</h2>
+<table>
+  <thead>
+    <tr><th>类型</th><th>取值</th><th>autoconf.h 里的样子</th><th>典型用途</th><th>默认值</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>bool</code></td><td><code>y</code> / <code>n</code></td><td>y → <code>#define CONFIG_FOO 1</code>；n → 不定义</td><td>功能开关（最常见）</td><td>隐式 <code>n</code></td></tr>
+    <tr><td><code>int</code></td><td>十进制整数</td><td><code>#define CONFIG_FOO 128</code></td><td>数值参数（大小、数量、超时）</td><td>空！→ 建议必给 default</td></tr>
+    <tr><td><code>hex</code></td><td>十六进制</td><td><code>#define CONFIG_FOO 0x2000</code></td><td>地址、掩码、寄存器相关</td><td>空！→ 建议必给 default</td></tr>
+    <tr><td><code>string</code></td><td>任意字符串</td><td><code>#define CONFIG_FOO "my-name"</code></td><td>名字、标签、路径</td><td>隐式空串 <code>""</code></td></tr>
+  </tbody>
+</table>
+
+<div class="warn"><strong>int / hex 的坑</strong>：它们的默认值是"空"，不是 0。不给 default 的 int/hex 在配置里可能变成空值，所以 Zephyr 风格是 <strong>int/hex 必须给 default</strong>（bool/string 的隐式默认已够用，通常不必写 <code>default n</code> / <code>default ""</code>）。</div>
+
+<h2>可见 vs 不可见符号（判断方法：有没有 prompt）</h2>
+<table>
+  <thead>
+    <tr><th></th><th>可见符号</th><th>不可见符号</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>定义</td><td>有 prompt（<code>bool "Foo"</code>）</td><td>无 prompt（<code>bool</code> 后面不带字符串）</td></tr>
+    <tr><td>menuconfig 里</td><td>显示为可勾选项</td><td>看不到</td></tr>
+    <tr><td>prj.conf 里</td><td><strong>可以设置</strong>（赋值有效）</td><td><strong>设置无效</strong>（赋值被忽略）</td></tr>
+    <tr><td>值从哪来</td><td>用户 / 配置文件</td><td>只能靠 <code>default</code> / <code>select</code> 间接决定</td></tr>
+    <tr><td>类比</td><td>面板上的开关</td><td>被别的开关联动的内部继电器</td></tr>
+  </tbody>
+</table>
+<p>真实例子（来自 Zephyr 文档）：<code>CPU_HAS_FPU</code> 是个不可见符号——它描述"这颗 CPU 有没有硬件浮点单元"，由 SoC 定义处 <code>select CPU_HAS_FPU</code> 拉起来；而 <code>FPU</code> 是可见符号，用户能在 menuconfig 里决定要不要用浮点。</p>
+<pre><code><span class="cmt"># 不可见符号：bool 后面没有提示文本</span>
+config CPU_HAS_FPU
+    bool
+    help
+      This symbol is y if the CPU has a hardware FPU.
+
+<span class="cmt"># 可见符号：bool "..." 有提示，用户可设</span>
+config FPU
+    bool "Support floating point operations"
+    depends on HAS_FPU</code></pre>
+
+<h2>default 规则</h2>
+<ul>
+  <li>一个符号可以写<strong>多个 default</strong>；取<strong>第一个满足条件</strong>的（条件是第 3 课内容；无条件即恒满足）。</li>
+  <li>default 只在"用户没显式赋值"时生效——一旦 prj.conf 里设了值，default 被忽略。</li>
+  <li>Zephyr 靠"把 Kconfig.defconfig 排在前面 + 多 default 取第一个"来让板级覆盖内核默认（第 5 课详述）。</li>
+</ul>
+
+<h2>常用简写</h2>
+<table>
+  <thead>
+    <tr><th>简写</th><th>等价于</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>bool "Foo"</code></td><td><code>bool</code> + <code>prompt "Foo"</code>（一次给类型和提示）</td></tr>
+    <tr><td><code>def_bool &lt;expr&gt;</code></td><td><code>bool</code> + <code>default &lt;expr&gt;</code>（一次给类型和默认值，多用于不可见符号）</td></tr>
+    <tr><td><code>def_int ...</code> / <code>def_hex ...</code> / <code>def_string ...</code></td><td>同上，对应各类型</td></tr>
+  </tbody>
+</table>
+
+<h2>相关术语</h2>
+<table>
+  <thead>
+    <tr><th>术语</th><th>含义</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>类型 type</td><td><code>bool / int / hex / string</code>，决定取值形态</td></tr>
+    <tr><td>提示 prompt</td><td>给用户看的文本；有它才可见、才能被设置</td></tr>
+    <tr><td>默认 default</td><td>用户没赋值时符号取的值</td></tr>
+    <tr><td>帮助 help</td><td>menuconfig 里按 <code>?</code> 查看的说明文本</td></tr>
+    <tr><td>可见 / 不可见</td><td>有没有 prompt；决定能否被配置</td></tr>
+  </tbody>
+</table>
+
+<footer>Kconfig 教学工作区 · 参考文档 02 · 数据来源：<a href="https://docs.zephyrproject.org/latest/build/kconfig/setting.html">Zephyr Docs · Setting Kconfig values</a>、<a href="https://docs.zephyrproject.org/latest/build/kconfig/tips.html">Kconfig Tips</a>、<a href="https://www.kernel.org/doc/html/latest/kbuild/kconfig-language.html">kconfig-language</a></footer>
+
+</body>
+</html>

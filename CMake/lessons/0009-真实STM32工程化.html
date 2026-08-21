@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 9 课 · 真实 STM32 工程化：从裸机到能烧录的工程</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0009 · CMake 教学工作区 · 扩展课</p>
+  <h1>真实 STM32 工程化：从裸机到能烧录的工程</h1>
+  <p class="sub">把第 6 课的"裸机固件"升级成 <strong>STM32CubeMX 风格</strong>的真实工程：CMSIS 结构体寄存器访问、完整启动序列、bin/hex 双输出。以 STM32F407（Cortex-M4F）为例。</p>
+  <p class="meta">预计 30 分钟 · 需要终端 · 回顾：<a href="0006-嵌入式交叉编译.html">第 6 课</a>（工具链/裸机）· 术语：<a href="../reference/02-CMake术语表.html">术语表</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：学完你能看懂 STM32CubeMX 生成的工程结构，明白 CMSIS 头文件为什么"用结构体访问寄存器"，并能亲手验证固件里每个寄存器地址、每条启动指令都是对的。</div>
+
+<h2>1 · 原理：真实 STM32 工程长什么样</h2>
+<p>用 STM32CubeMX 生成一个 F407 工程，结构几乎固定是这套（<code>labs/0009</code> 就是它的精简版）：</p>
+<pre><code>proj/
+├── CMakeLists.txt
+├── Core/
+│   ├── Inc/                <span class="cmt"># 头文件：main.h、stm32f4xx.h（设备头）、stm32f4xx_hal_conf.h</span>
+│   └── Src/                <span class="cmt"># main.c、system_stm32f4xx.c、stm32f4xx_hal_msp.c</span>
+├── Drivers/
+│   ├── CMSIS/              <span class="cmt"># ARM 核心：core_cm4.h（内核寄存器）+ device（芯片外设头）</span>
+│   └── STM32F4xx_HAL_Driver/   <span class="cmt"># HAL 库源码</span>
+├── startup/                <span class="cmt"># startup_stm32f407xx.s</span>
+└── linker/                 <span class="cmt"># STM32F407VGTx_FLASH.ld</span></code></pre>
+
+<p>分工一句话：<strong>Core = 你的代码，Drivers = 芯片支持代码，startup/linker = 启动与内存布局</strong>。本课我们把第 6 课里"裸地址写寄存器"的 main.c，换成 CMSIS 风格的结构体访问，并补全启动序列——这才是真实工程的写法。</p>
+
+<h2>2 · CMSIS 设备头：用"结构体"访问寄存器</h2>
+<p>第 6 课我们这样写（裸地址常量）：<code>*(volatile uint32_t *)0x40020014u ^= 1</code>。真实工程不这么写，而是——</p>
+
+<p><strong>在头文件里把外设定义成"结构体 + 基址宏"</strong>（<code>Core/Inc/stm32f4xx.h</code>）：</p>
+<pre><code>typedef struct {                     <span class="cmt">// 寄存器按偏移顺序排进结构体</span>
+    volatile uint32_t MODER;   <span class="cmt">/* 0x00 */</span>
+    volatile uint32_t OTYPER;  <span class="cmt">/* 0x04 */</span>
+    volatile uint32_t OSPEEDR; <span class="cmt">/* 0x08 */</span>
+    ...
+    volatile uint32_t ODR;     <span class="cmt">/* 0x14 */</span>
+    ...
+} GPIO_TypeDef;
+
+#define GPIOA  ((GPIO_TypeDef *)0x40020000u)   <span class="cmt">// 基址宏</span>
+#define RCC    ((RCC_TypeDef *)0x40023800u)</code></pre>
+
+<p><strong>然后代码里用结构体指针访问</strong>（<code>main.c</code>）：</p>
+<pre><code>RCC-&gt;AHB1ENR |= RCC_AHB1ENR_GPIOAEN;    <span class="cmt">// 使能 GPIOA 时钟</span>
+GPIOA-&gt;MODER |= (1u &lt;&lt; (0 * 2));          <span class="cmt">// PA0 输出模式</span>
+GPIOA-&gt;ODR   ^= (1u &lt;&lt; 0);               <span class="cmt">// 翻转 PA0</span></code></pre>
+
+<div class="note"><strong>为什么这样好</strong>：
+<ul>
+  <li><strong>可读</strong>：<code>GPIOA-&gt;ODR</code> 一眼知道是"端口 A 的输出寄存器"，裸地址 <code>0x40020014</code> 要查手册。</li>
+  <li><strong>防错</strong>：结构体成员偏移由编译器保证，不会算错地址；写错寄存器名会编译报错，裸地址写错不会。</li>
+  <li><strong>统一</strong>：CMSIS 是 ARM 官方约定，所有芯片的头文件都长这样（这就是 <code>stm32f4xx.h</code> 这类文件存在的原因）。</li>
+</ul>
+本实验头文件是<strong>精简版</strong>，但寄存器布局与 STM32F4 参考手册<strong>完全一致</strong>——包括那个经典的坑：<strong>RCC 的 AHB1ENR 在偏移 0x30，不是 0x20</strong>（中间夹着 APB1RSTR/APB2RSTR 和两个保留）。</div>
+
+<h2>3 · 启动序列：从复位到 main</h2>
+<p>第 6 课的启动只有"设栈→拷数据→清 bss→跳 main"。真实 STM32 启动（<code>startup_stm32f407xx.s</code>）多两步，顺序是：</p>
+<pre><code>Reset_Handler:
+  1. 使能 FPU（Cortex-M4F 需要）：写 CPACR 寄存器
+  2. 设置栈指针（_estack）
+  3. 拷贝 .data 初始值（Flash → RAM）
+  4. 清零 .bss
+  5. 调 SystemInit()    <span class="cmt">← 时钟/Flash 配置（真实工程在这里把系统时钟提到 168MHz）</span>
+  6. 跳 main()</code></pre>
+
+<p>配套两点：</p>
+<ul>
+  <li><strong>向量表 16+82 个入口</strong>：16 个系统异常 + 82 个外设中断，未实现的先用 <code>Default_Handler</code>（死循环）占位，且定义为<strong>弱符号</strong>——你以后想用某个中断，在 C 里重定义一个同名函数即可覆盖它。</li>
+  <li><strong>SystemInit 在 C 里实现</strong>（<code>system_stm32f4xx.c</code>）：本示例示意地设了 Flash 等待周期/缓存（168MHz 需 5 个等待周期）；真实工程在这里配 PLL 把时钟从 HSI 16MHz 提到 168MHz。</li>
+</ul>
+
+<h2>4 · 芯片参数与链接脚本：换芯片改哪里</h2>
+<p>工程把"芯片参数"集中到一处（<code>CMakeLists.txt</code>），换芯片时改这几个点即可：</p>
+<pre><code>set(CHIP_FLAGS -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard)
+<span class="cmt">#              ↑ 内核/指令集/浮点单元/ABI —— 换 F1 就改 cortex-m3、去掉 mfpu 和 hard</span>
+
+target_link_options(firmware PRIVATE ... -T linker/STM32F407VGTx_FLASH.ld)  <span class="cmt"># 链接脚本</span>
+startup/startup_stm32f407xx.s                                                 <span class="cmt"># 启动文件</span></code></pre>
+
+<div class="warn"><strong>本课新踩的坑（当场踩到）</strong>：把芯片参数 <code>CHIP_FLAGS</code> 定义成<strong>列表</strong>后放进生成器表达式 <code>$&lt;$&lt;COMPILE_LANGUAGE:C&gt;:${CHIP_FLAGS}&gt;</code>，结果 `-mcpu=` 把整串都吞了（报 <code>unsupported argument ... to option '-mcpu='</code>）——<strong>列表变量不能直接塞进 <code>$&lt;&gt;</code></strong>（分号会被压成一个参数）。修法：编译选项<strong>内联</strong>成单字符串（第 6 课已验证的写法），链接选项用列表变量。</div>
+
+<h2>5 · 烧录文件：bin 与 hex 一起出</h2>
+<p>第 6 课只出 <code>.bin</code>。真实工程两种都要（<code>POST_BUILD</code> 加一条）：</p>
+<pre><code>add_custom_command(TARGET firmware POST_BUILD
+    COMMAND ${CMAKE_OBJCOPY} -O binary $&lt;TARGET_FILE:firmware&gt; .../firmware.bin
+    COMMAND ${CMAKE_OBJCOPY} -O ihex   $&lt;TARGET_FILE:firmware&gt; .../firmware.hex)</code></pre>
+<ul>
+  <li><strong>.bin</strong>：纯机器码、无地址信息，需配合"烧录基址"（偏移烧录用）。</li>
+  <li><strong>.hex</strong>：Intel HEX 文本格式，<strong>自带地址</strong>，ST-Link/烧录器直接用（回顾编译原理课 0007 的 hex 行格式：长度/地址/类型/数据/校验和）。</li>
+</ul>
+
+<h2>6 · 动手：构建并验证 labs/0009</h2>
+<pre><code>cd f:\note\CMake\labs\0009
+cmake --preset arm
+cmake --build build     <span class="cmt"># 产出 firmware + firmware.bin + firmware.hex</span></code></pre>
+
+<p><strong>验证 1：反汇编 main，确认寄存器地址（本课核心验证）</strong>：</p>
+<pre><code>llvm-objdump -d build/firmware --start-address=0x0800020c
+0800020e: movw r1, #0x3830
+08000212: movt r1, #0x4002      <span class="cmt">→ r1 = 0x40023830 = RCC-&gt;AHB1ENR（偏移 0x30！）</span>
+08000216: ldr  r0, [r1]
+08000218: orr  r0, r0, #0x1      <span class="cmt">→ 置 GPIOAEN（bit0）</span>
+08000220: movt r1, #0x4002       <span class="cmt">→ r1 = 0x40020000 = GPIOA</span>
+08000236: movs r1, #0x14
+08000238: movt r1, #0x4002       <span class="cmt">→ r1 = 0x40020014 = GPIOA-&gt;ODR（偏移 0x14）</span>
+0800023e: eor  r0, r0, #0x1      <span class="cmt">→ 翻转 bit0</span></code></pre>
+
+<p><strong>验证 2：烧录文件自检</strong>：</p>
+<pre><code>llvm-objdump -s build/firmware.bin        <span class="cmt"># 前 4 字节应是栈顶</span>
+  <span class="cmt"># 0x2001C000（RAM 0x20000000 + 112K 末尾）</span>
+Get-Content build/firmware.hex -TotalCount 2   <span class="cmt"># 首行 :020000040800F2 = 扩展地址 0x0800</span></code></pre>
+
+<div class="tip"><strong>本课验证过的完整证据链</strong>：ELF 头 <code>EXEC/ARM</code>、向量表 @0x08000000（0x188 字节 = 98 个入口）、bin 首 8 字节 = 栈顶 <code>00C00120</code> + Reset <code>99010008</code>、反汇编三条寄存器访问全部命中正确地址。每一个数字都经得起查手册。</div>
+
+<h2>7 · 精读推荐（本课的原始资料）</h2>
+<ul>
+  <li><strong>必读</strong>：STM32F4 参考手册（RM0090）的存储器映射章节 + STM32CubeMX 生成工程的目录结构；对照本课精简头文件看全版 <code>stm32f4xx.h</code>。</li>
+  <li><strong>CMSIS</strong>：ARM 官方 <a href="https://arm-software.github.io/CMSIS_5/Device/html/index.html">CMSIS Device 文档</a>——设备头文件的标准约定。</li>
+  <li><strong>启动</strong>：ST 官方 <code>startup_stm32f407xx.s</code> 注释版（与本课同结构，多几倍细节）。</li>
+</ul>
+
+<h2>8 · 小测验（凭记忆回答，再点选项看反馈）</h2>
+<div class="quiz">
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q1</p>
+    <p class="qtext">CMSIS 风格访问寄存器（如 GPIOA-&gt;ODR）相比裸地址好处是？</p>
+    <div class="choices">
+      <button class="choice">A. 代码更小更快</button>
+      <button class="choice">B. 可读、偏移由编译器保证、写错名会报错</button>
+      <button class="choice">C. 不用包含头文件</button>
+      <button class="choice">D. 编译时间更短</button>
+    </div>
+    <p class="feedback">B。结构体成员偏移由编译器保证不会算错；可读性强；写错寄存器名会编译报错（裸地址写错不会）。性能上无差别。</p>
+  </div>
+
+  <div class="question" data-correct="2">
+    <p class="qnum">Q2</p>
+    <p class="qtext">STM32F4 的 RCC-&gt;AHB1ENR 寄存器偏移是？</p>
+    <div class="choices">
+      <button class="choice">A. 0x00</button>
+      <button class="choice">B. 0x20</button>
+      <button class="choice">C. 0x30</button>
+      <button class="choice">D. 0x44</button>
+    </div>
+    <p class="feedback">C。经典坑：AHB1ENR 在偏移 0x30（0x40023830），0x20/0x24 是 APB1RSTR/APB2RSTR。本课用反汇编证实了 0x40023830。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q3</p>
+    <p class="qtext">真实 STM32 启动序列里，调 SystemInit() 发生在哪一步？</p>
+    <div class="choices">
+      <button class="choice">A. 设栈/拷数据/清 bss 之后、跳 main 之前</button>
+      <button class="choice">B. 跳 main 之后</button>
+      <button class="choice">C. 设栈之前</button>
+      <button class="choice">D. 拷数据之前</button>
+    </div>
+    <p class="feedback">A。FPU→栈→.data→.bss→SystemInit（配时钟/Flash）→main。SystemInit 配好时钟后 main 才能按正确频率跑。</p>
+  </div>
+
+  <div class="question" data-correct="3">
+    <p class="qnum">Q4</p>
+    <p class="qtext">把列表变量放进生成器表达式（如 $&lt;$&lt;COMPILE_LANGUAGE:C&gt;:${FLAGS}&gt;）会怎样？</p>
+    <div class="choices">
+      <button class="choice">A. 正常工作，无影响</button>
+      <button class="choice">B. 配置直接崩溃</button>
+      <button class="choice">C. 只在 Release 生效</button>
+      <button class="choice">D. 分号被压成一个参数，选项串在一起出错</button>
+    </div>
+    <p class="feedback">D。列表（分号分隔）塞进 $&lt;&gt; 会被压成一个参数（本课 -mcpu= 吞掉整串）。修法：选项内联成单字符串。</p>
+  </div>
+
+</div>
+
+<div class="q-callout note"><strong>有问题就问</strong>：寄存器布局、启动序列、列表进生成器表达式这三个点都是真实工程的硬知识。想继续深入，可开：<strong>HAL 库接入 / FreeRTOS / OpenOCD 烧录调试目标</strong>。</div>
+
+<footer>
+  <p>CMake 教学工作区 · <a href="../reference/01-构建系统概念地图.html">概念地图</a> · <a href="../reference/03-用C的眼睛看CMake.html">用 C 的眼睛看 CMake</a> · 工程在 <code>labs/0009/</code> · <a href="0006-嵌入式交叉编译.html">第 6 课</a></p>
+</footer>
+
+</body>
+</html>

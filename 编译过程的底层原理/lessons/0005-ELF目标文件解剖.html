@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 5 课 · ELF 目标文件解剖</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0005 · 编译过程的底层原理</p>
+  <h1>ELF 目标文件解剖</h1>
+  <p class="sub">把第 1 课那个 <code>.o</code> 彻底拆开：ELF 头、section 目录、符号表、字符串表、重定位——逐字段看懂。</p>
+  <p class="meta">预计 30 分钟 · 需要终端 · 前置：<a href="0001-编译之旅总览.html">第 1 课</a> · 术语见 <a href="../reference/02-术语表.html">术语表</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：你能看懂 <code>llvm-readelf</code>/<code>fromelf</code> 的任何输出，知道一个 <code>.o</code> 里到底存了啥、为什么 static 变量"藏起来"、为什么链接会报 <code>undefined reference</code>。这是链接（第 6 课）和 map 文件的直接前置。</div>
+
+<h2>1 · ELF 是什么：一个带"目录"的文件容器</h2>
+<p><strong>ELF</strong>（Executable and Linkable Format）是 Linux/ARM 可执行文件和目标文件的标准格式。你的 clang 产出的是 <code>elf32-littlearm</code>。它的整体布局像一个"文件 + 目录"：</p>
+<div class="pipeline">
+  <div class="pipe-stage"><div class="st">ELF Header</div><div class="io">文件头（52 字节）</div><div class="tool">你是谁：32位/小端/ARM/REL</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">Section 内容</div><div class="io">真正的数据</div><div class="tool">代码/数据/符号/字符串…</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">节头表</div><div class="io">Section Header Table</div><div class="tool">目录：每块数据在哪、多大、什么属性</div></div>
+</div>
+<p>换句话说：ELF 头告诉你"去文件哪个偏移找目录"，目录（节头表）告诉你"每块内容叫什么、在哪、多大、什么属性"。读 <code>.o</code> 基本就是查这张目录。</p>
+
+<h2>2 · 动手①：ELF 头——文件的自述</h2>
+<pre><code>llvm-readelf -h main.o</code></pre>
+<pre><code>ELF Header:
+  Magic:   7f 45 4c 46 01 01 01 00 00 00 00 00 00 00 00 00
+  Class:                             ELF32
+  Data:                              2's complement, little endian
+  Type:                              REL (Relocatable file)
+  Machine:                           ARM
+  Entry point address:               0x0
+  Start of section headers:          712 (bytes into file)
+  Size of this header:               52 (bytes)
+  Number of section headers:         12
+  Section header string table index: 1</code></pre>
+<table>
+  <thead><tr><th>字段</th><th>含义</th></tr></thead>
+  <tbody>
+    <tr><td><code>7f 45 4c 46</code></td><td>魔数：<code>0x7f</code> + <code>"ELF"</code>，操作系统靠它认出这是 ELF 文件</td></tr>
+    <tr><td><code>ELF32</code></td><td>32 位架构（Cortex-M 是 32 位）</td></tr>
+    <tr><td><code>little endian</code></td><td>小端序（ARM 默认）</td></tr>
+    <tr><td><code>REL</code></td><td>可重定位文件（还没链接）；链接后变 <code>EXEC</code></td></tr>
+    <tr><td><code>Machine: ARM</code></td><td>目标架构</td></tr>
+    <tr><td><code>Start of section headers: 712</code></td><td>节头表在文件偏移 712 处（目录的位置）</td></tr>
+    <tr><td><code>Size of this header: 52</code></td><td>文件头占 52 字节</td></tr>
+  </tbody>
+</table>
+
+<h2>3 · 动手②：节头表——目录本身</h2>
+<pre><code>llvm-readelf -S main.o</code></pre>
+<pre><code>Section Headers:
+  [Nr] Name              Type      Address  Off   Size   Flg Lk Inf Al
+  [ 1] .strtab           STRTAB    00000000 000228 00009d 00      0   0  1
+  [ 2] .text             PROGBITS  00000000 000034 000050 00  AX  0   0  4
+  [ 3] .rel.text         REL       00000000 0001dc 000030 08   I 11   2  4
+  [ 4] .ARM.exidx        ARM_EXIDX 00000000 000084 000018 00  AL  2   0  4
+  [ 6] .bss              NOBITS    00000000 00009c 000008 00  WA  0   0  4
+  [ 7] .comment          PROGBITS  00000000 00009c 000066 01  MS  0   0  1
+  [11] .symtab           SYMTAB    00000000 00014c 000090 10      1   5  4</code></pre>
+<p>每个 section 都有一行。重点字段：<strong>Name</strong>（名字）、<strong>Type</strong>（内容性质）、<strong>Addr</strong>（链接前的地址=0，链接后才定）、<strong>Off</strong>（在文件中的偏移）、<strong>Size</strong>（大小）、<strong>Flg</strong>（属性标志）。</p>
+<table>
+  <thead><tr><th>名字</th><th>Type</th><th>标志</th><th>是什么</th></tr></thead>
+  <tbody>
+    <tr><td><code>.text</code></td><td>PROGBITS</td><td><code>AX</code></td><td>机器指令。<code>A</code>=要占内存、<code>X</code>=可执行</td></tr>
+    <tr><td><code>.bss</code></td><td><strong>NOBITS</strong></td><td><code>WA</code></td><td>未初始化全局变量。<strong>不占文件空间</strong>（Size 是运行时大小），<code>W</code>=可写</td></tr>
+    <tr><td><code>.symtab</code></td><td>SYMTAB</td><td>—</td><td>符号表（见下）</td></tr>
+    <tr><td><code>.strtab</code></td><td>STRTAB</td><td>—</td><td>符号名字符串（见下）</td></tr>
+    <tr><td><code>.rel.text</code></td><td>REL</td><td><code>I</code></td><td>.text 的重定位表。<code>I</code>=Info 字段指向符号表（第 11 号）</td></tr>
+  </tbody>
+</table>
+<div class="warn"><strong>NOBITS 是重点</strong>：<code>.bss</code> 在文件里<strong>一个字节都不占</strong>（Off=0x9c 和 .comment 重叠，Size 却标 8）。这 8 字节是"运行时才存在"的未初始化变量——链接后落在 RAM，由启动代码清零。这也是为什么"未初始化全局变量"免费——它们不占 Flash。</div>
+
+<h2>4 · 动手③：符号表——符号的"名片"</h2>
+<pre><code>llvm-readelf -s main.o</code></pre>
+<pre><code>Symbol table '.symtab' contains 9 entries:
+   Num:    Value  Size Type    Bind   Vis       Ndx Name
+     0: 00000000     0 NOTYPE  LOCAL  DEFAULT   UND
+     1: 00000000     0 FILE    LOCAL  DEFAULT   ABS main.c
+     4: 00000000     4 OBJECT  LOCAL  DEFAULT     6 s_temp
+     5: 00000001    16 FUNC    GLOBAL DEFAULT     2 compute
+     6: 00000011    32 FUNC    GLOBAL DEFAULT     2 process_sample
+     7: 00000031    32 FUNC    GLOBAL DEFAULT     2 main
+     8: 00000004     4 OBJECT  GLOBAL DEFAULT     6 g_counter</code></pre>
+<p>逐列看懂：</p>
+<ul>
+  <li><strong>Value</strong>：<strong>段内偏移</strong>（不是绝对地址！链接后才变地址）。<code>compute</code>=1、<code>main</code>=0x31，对应第 1 课汇编里的函数起点。</li>
+  <li><strong>Size</strong>：符号占多少字节。<code>compute</code> 的代码 16 字节、<code>main</code> 32 字节。</li>
+  <li><strong>Type</strong>：<code>FUNC</code>=函数、<code>OBJECT</code>=变量、<code>FILE</code>=源文件、<code>SECTION</code>=节。</li>
+  <li><strong>Bind</strong>：<code>GLOBAL</code>=其他文件可见（可被链接引用）；<code>LOCAL</code>=仅本文件可见。</li>
+  <li><strong>Ndx</strong>：符号属于哪个 section。<code>2</code>=.text、<code>6</code>=.bss、<code>UND</code>=未定义、<code>ABS</code>=绝对。</li>
+</ul>
+<div class="warn"><strong>LOCAL vs GLOBAL 就是 static 的实质</strong>：<code>s_temp</code> 因为写了 <code>static</code>，是 <code>LOCAL</code>——其他 .o 文件<strong>看不到它</strong>，链接时也不会被引用。而 <code>compute</code>/<code>main</code>/<code>g_counter</code> 是 <code>GLOBAL</code>。这就是为什么 static 能"藏"符号、避免命名冲突。</div>
+
+<h2>5 · 动手④：字符串表——名字存在这里</h2>
+<pre><code>llvm-readelf -p .strtab main.o</code></pre>
+<pre><code>String dump of section '.strtab':
+[    1] .rel.ARM.exidx
+[   1a] .comment
+[   26] .bss
+[   3b] g_counter
+[   45] s_temp
+[   4c] main
+[   6f] compute
+[   77] process_sample
+[   86] main.c</code></pre>
+<p>符号表里只存"第几号名字"，<strong>名字本体在字符串表</strong>里。这样同一个名字只需存一次（比如多个地方引用 <code>main</code>），省空间。节名则存在另一张 <code>.shstrtab</code>。这两张"字符串池"是 ELF 压缩体积的巧思。</p>
+
+<h2>6 · 动手⑤：跨文件引用——UND 未定义符号</h2>
+<p>单个文件看不出"链接的意义"。用第 1 课之外的一个双文件例子：<code>app.c</code> 调用 <code>helper.c</code> 里的 <code>helper()</code> 和 <code>g_shared</code>（<code>labs/0005/</code>）。编译后看 <code>app.o</code>：</p>
+<pre><code>llvm-readelf -s app.o</code></pre>
+<pre><code>Symbol table '.symtab' contains 7 entries:
+   Num:    Value  Size Type    Bind   Vis       Ndx Name
+     0: 00000000     0 NOTYPE  LOCAL  DEFAULT   UND
+     1: 00000000     0 FILE    LOCAL  DEFAULT   ABS app.c
+     4: 00000001    28 FUNC    GLOBAL DEFAULT     2 app_main
+     5: 00000000     0 NOTYPE  GLOBAL DEFAULT   UND helper     <span class="hl">← 未定义！</span>
+     6: 00000000     0 NOTYPE  GLOBAL DEFAULT   UND g_shared   <span class="hl">← 未定义！</span></code></pre>
+<pre><code>llvm-readelf -r app.o</code></pre>
+<pre><code>Relocation section '.rel.text':
+ Offset     Type                Symbol's Name
+ 00000008   R_ARM_THM_CALL       helper        <span class="cmt">← 函数调用，地址待填</span>
+ 0000000c   R_ARM_THM_MOVW_ABS_NC  g_shared    <span class="cmt">← 加载地址低 16 位</span>
+ 00000010   R_ARM_THM_MOVT_ABS   g_shared      <span class="cmt">← 加载地址高 16 位</span></code></pre>
+<div class="warn"><strong>读懂这一幕</strong>：<code>helper</code> 和 <code>g_shared</code> 在 <code>app.o</code> 里是 <code>GLOBAL + UND</code>（未定义）——本文件"欠"这两个符号。重定位表记下"哪里欠、欠什么类型"：<code>R_ARM_THM_CALL</code>=一处 <code>bl</code> 调用缺目标地址；<code>MOVW/MOVT</code>=一条 <code>movw+movt</code> 加载变量地址缺地址值。链接器拿到 <code>helper.o</code>（里面定义着这两个 <code>GLOBAL</code> 符号）就能"还账"。<strong>如果链接时找不到定义，就会报 <code>undefined reference to 'helper'</code></strong>——现在你明白它什么意思了。</div>
+
+<h2>7 · 动手⑥：机器码——.text 的原始字节</h2>
+<pre><code>llvm-readelf -x .text main.o</code></pre>
+<pre><code>Hex dump of section '.text':
+0x00000000 81b00090 009800eb 40000130 01b07047 ........@..0..pG
+0x00000010 80b582b0 01900198 fff7feff 00900098 ................
+0x00000030 80b582b0 00200190 0720fff7 feff0146 ..... ... .....F</code></pre>
+<p>这就是真正的"机器码"。对照第 1 课的汇编：<code>81b0</code> = <code>sub sp, #4</code>、<code>4770</code> = <code>bx lr</code>、<code>fff7 feff</code> = <code>bl</code>（调用）。编译器把指令翻译成字节，这就是"汇编"阶段做的事。反汇编（<code>llvm-objdump -d</code>）就是把这一步倒过来。</p>
+
+<h2>8 · 关键认知：编译记"欠账"，链接"还账"</h2>
+<table>
+  <thead><tr><th>谁</th><th>产出</th><th>欠账记录在哪</th></tr></thead>
+  <tbody>
+    <tr><td>编译 + 汇编（第 2~4 课）</td><td><code>.o</code>（REL）</td><td>符号表（我有什么）+ 重定位表（我缺什么）</td></tr>
+    <tr><td>链接（第 6 课预告）</td><td><code>.elf</code>（EXEC）</td><td>合并 .o、定地址、用重定位表填掉所有"欠账"→ 重定位表消失</td></tr>
+  </tbody>
+</table>
+<p>第 1 课结尾我们看过链接后的 <code>main.elf</code>：<code>There are no relocations in this file</code>。为什么？因为链接器把每笔"欠账"都还清了。至于"还账"的具体规则（怎么定地址、怎么选 Flash/RAM）——正是第 6 课链接脚本与 map 的内容。</p>
+
+<h2>9 · 精读推荐</h2>
+<ul>
+  <li><strong>必读</strong>：<a href="https://www.man7.org/linux/man-pages/man5/elf.5.html">elf(5) — Linux man page</a> —— ELF 结构权威文档（读 ELF Header / Section / Symbol / Relocation 几节）。</li>
+  <li><strong>图文并茂</strong>：<a href="https://eli.thegreenplace.net/2011/02/04/where-the-top-of-the-stack-is-on-x86/">Eli Bendersky 的 ELF 系列</a> —— 从 <code>readelf</code> 出发的 ELF 讲解（tag: <code>elf</code>）。</li>
+  <li><strong>ARM 版对照</strong>：<a href="https://developer.arm.com/documentation/ihi0044">ELF for the Arm Architecture</a> —— ARM 目标的 ELF 规范（重定位类型 R_ARM_THM_* 的官方定义）。</li>
+  <li><strong>随手玩</strong>：<code>llvm-readelf --all</code> 一次看完所有表；拿 <code>labs/0005</code> 的 app.o / helper.o 练手。</li>
+</ul>
+
+<h2>10 · 小测验（凭记忆回答）</h2>
+<div class="quiz">
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q1</p>
+    <p class="qtext">ELF 文件开头的魔数（前 4 字节）是什么？</p>
+    <div class="choices">
+      <button class="choice">A. 7f 45 4c 46</button>
+      <button class="choice">B. 4c 46 45 7f</button>
+      <button class="choice">C. 00 01 02 03</button>
+      <button class="choice">D. ff ff ff ff</button>
+    </div>
+    <p class="feedback">A。<code>0x7f</code> + <code>"ELF"</code>（45=E,4c=L,46=F）。操作系统靠它识别 ELF 文件。</p>
+  </div>
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q2</p>
+    <p class="qtext">写了 <code>static</code> 的变量，在符号表里的 Bind 是？</p>
+    <div class="choices">
+      <button class="choice">A. GLOBAL</button>
+      <button class="choice">B. LOCAL</button>
+      <button class="choice">C. UNDEF</button>
+      <button class="choice">D. WEAK</button>
+    </div>
+    <p class="feedback">B。static 让符号变成 LOCAL——只在本文件可见，其他 .o 看不到、也无法引用。这就是 static 能"藏符号、防冲突"的底层原因。</p>
+  </div>
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q3</p>
+    <p class="qtext"><code>.bss</code> 段的 section 类型是？（它不占文件空间）</p>
+    <div class="choices">
+      <button class="choice">A. PROGBITS</button>
+      <button class="choice">B. NOBITS</button>
+      <button class="choice">C. STRTAB</button>
+      <button class="choice">D. SYMTAB</button>
+    </div>
+    <p class="feedback">B。NOBITS=文件里无字节，Size 只是运行时大小；未初始化全局变量不占 Flash，运行时由启动代码清零。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q4</p>
+    <p class="qtext">app.o 引用但没定义的 helper，在符号表里的状态是？</p>
+    <div class="choices">
+      <button class="choice">A. 未定义的符号</button>
+      <button class="choice">B. 已定义的符号</button>
+      <button class="choice">C. 弱定义的符号</button>
+      <button class="choice">D. 文件路径符号</button>
+    </div>
+    <p class="feedback">A。它表现为 GLOBAL + UND（未定义），重定位表记下欠账；链接器要去找 helper.o 里的定义来还账，找不到就报 undefined reference。</p>
+  </div>
+
+  <button class="reset">重做本测验</button>
+</div>
+
+<h2>11 · 下一步</h2>
+<ul>
+  <li><strong>动手任务</strong>：在 <code>labs/0005</code> 编译 app.o / helper.o，用 <code>llvm-readelf --all</code> 看完整；再手动链接两个 .o（<code>clang ... app.o helper.o -nostdlib -T ...</code>），看链接后重定位如何消失。</li>
+  <li><strong>预告</strong>：0006 · 链接与链接脚本——链接器怎么"还账"：合并 section、按 .ld 定地址、符号解析、<code>--gc-sections</code>、map 文件、启动文件。</li>
+</ul>
+
+<div class="note"><strong>向老师提问</strong>：比如"为什么符号表里有个 $t"、"NOBITS 为什么能和别的段重叠"、"MOVW/MOVT 是什么指令"，直接问我（Copilot）。也可以让我"做第 6 课"。</div>
+
+<footer>
+  <p><a href="00-索引.html">课程索引</a> · <a href="0001-编译之旅总览.html">回到第 1 课</a> · <a href="../reference/01-编译流水线地图.html">流水线地图</a> · <a href="../reference/02-术语表.html">术语表</a> · 动手代码在 <code>labs/0005/</code></p>
+</footer>
+
+</body>
+</html>

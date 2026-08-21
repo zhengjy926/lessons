@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>参考 02 · CMake 术语表</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Reference · 参考文档</p>
+  <h1>CMake 术语表</h1>
+  <p class="sub">本课程坚持使用这套术语。术语统一，沟通才不打架。新词随课程补充。</p>
+  <p class="meta">配套课程：<a href="../lessons/0001-构建系统的世界观.html">第 1 课</a> · 地图：<a href="01-构建系统概念地图.html">概念地图</a></p>
+</header>
+
+<h2>核心术语</h2>
+<table>
+  <thead>
+    <tr><th>术语</th><th>含义</th><th>首次出现</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><strong>构建系统生成器</strong>（build system generator）</td><td>CMake 的角色：读 CMakeLists.txt，生成给 Make/Ninja/VS 等用的脚本，自己不编译</td><td>第 1 课</td></tr>
+    <tr><td><strong>配置阶段</strong>（configure）</td><td>CMake 读脚本、探测环境、写缓存、生成构建脚本的阶段</td><td>第 1 课</td></tr>
+    <tr><td><strong>构建阶段</strong>（build）</td><td>Ninja/Make 执行脚本、真正调用编译器链接器的阶段</td><td>第 1 课</td></tr>
+    <tr><td><strong>生成器</strong>（generator）</td><td>CMake 输出的具体构建工具类型：Ninja / Unix Makefiles / Visual Studio…</td><td>第 1 课</td></tr>
+    <tr><td><strong>构建目录</strong>（build dir）</td><td>CMake 产物所在地（脚本、缓存、中间文件、可执行文件），通常叫 <code>build/</code>，可随时删除重建</td><td>第 1 课</td></tr>
+    <tr><td><strong>CMakeLists.txt</strong></td><td>CMake 的"源代码"：声明式描述要构建什么、怎么构建</td><td>第 1 课</td></tr>
+    <tr><td><strong>缓存变量</strong>（cache variable）</td><td>存在 <code>CMakeCache.txt</code> 里、跨配置期保留的变量（如用户选项、探测结果）</td><td>第 2 课</td></tr>
+    <tr><td><strong>普通变量</strong>（normal variable）</td><td>只在当次配置执行内存中存在的变量，作用域受限，不跨配置期</td><td>第 2 课</td></tr>
+    <tr><td><strong>变量解引用</strong>（variable reference）</td><td><code>${VAR}</code> 把变量值"粘"进当前命令参数；<strong>静态替换</strong>——发生在读到那一行时，不是运行时取最新值；未定义变量→空字符串且不报错</td><td>第 2 课</td></tr>
+    <tr><td><strong>作用域</strong>（scope）</td><td>变量的可见范围。口诀：<strong>父→子自动可见，子→父必须 <code>PARENT_SCOPE</code></strong>。两种：函数作用域、目录作用域</td><td>第 2 课</td></tr>
+    <tr><td><strong>PARENT_SCOPE</strong></td><td><code>set()</code> 的关键字：把变量写入"父作用域"，是 CMake 函数"返回值"的实现方式（无 return 语句）</td><td>第 2 课</td></tr>
+    <tr><td><strong>Target（目标）</strong></td><td>CMake 世界的基本单位：可执行文件（<code>add_executable</code>）或库（<code>add_library</code>），带自己的属性（源码、头文件、编译选项）</td><td>第 3 课</td></tr>
+    <tr><td><strong>Modern CMake（现代 CMake）</strong></td><td>以 target 为核心、用 <code>target_*</code> 命令声明依赖的最佳实践流派（而非全局变量堆命令）</td><td>第 3 课</td></tr>
+    <tr><td><strong>传递依赖</strong>（transitive dependency）</td><td>A 链接了 B，B 的公共头文件/编译选项自动传给 A（<code>PUBLIC</code>/<code>INTERFACE</code>）</td><td>第 3 课</td></tr>
+    <tr><td><strong>PUBLIC / PRIVATE / INTERFACE</strong></td><td>target 属性的三种可见性：PRIVATE 只自己用（≈<code>static</code>）；PUBLIC 自己用且传递给依赖者（≈公开接口）；INTERFACE 只给依赖者（≈纯头文件库）</td><td>第 3 课</td></tr>
+    <tr><td><strong>函数 / 宏</strong>（function / macro）</td><td>CMake 语言里封装命令块的机制，用于复用（区别在变量作用域是否隔离：function 隔离，macro 文本替换不隔离）</td><td>第 4 课</td></tr>
+    <tr><td><strong>${ARGN} / ${ARGC}</strong></td><td>函数内置变量：${ARGN} 是除命名形参外的其余参数（常用来收"源文件列表"）；${ARGC} 是参数总数</td><td>第 4 课</td></tr>
+    <tr><td><strong>configure_file</strong></td><td>把模板文件里的 <code>@VAR@</code> 替换成变量值，生成配置文件（常用于生成 config.h）</td><td>第 5 课</td></tr>
+    <tr><td><strong>工具链文件</strong>（toolchain file）</td><td>描述交叉编译环境的脚本：指定编译器、目标平台、系统根；用 <code>-DCMAKE_TOOLCHAIN_FILE</code> 传入，须在 <code>project()</code> 前生效</td><td>第 6 课</td></tr>
+    <tr><td><strong>CMAKE_SYSTEM_NAME</strong></td><td>目标系统名。<code>Generic</code> = 裸机（无 OS），设了它 CMake 才进入交叉编译模式</td><td>第 6 课</td></tr>
+    <tr><td><strong>CMAKE_C_COMPILER_TARGET</strong></td><td>clang 的 <code>--target</code>（如 <code>arm-none-eabi</code>）；只对 C/C++ 生效，<strong>ASM 要另设</strong> <code>CMAKE_ASM_FLAGS</code></td><td>第 6 课</td></tr>
+    <tr><td><strong>CMAKE_TRY_COMPILE_TARGET_TYPE</strong></td><td>配置期"试编译"方式；裸机设 <code>STATIC_LIBRARY</code> 避免链接测试程序失败</td><td>第 6 课</td></tr>
+    <tr><td><strong>CMSIS（设备头文件）</strong></td><td>ARM 官方外设访问约定：用"结构体映射寄存器 + 基址宏"（如 <code>GPIO_TypeDef</code> + <code>#define GPIOA</code>），代码用 <code>GPIOA-&gt;ODR</code> 访问。偏移由编译器保证</td><td>第 9 课</td></tr>
+    <tr><td><strong>生成器表达式列表坑</strong></td><td>列表变量（分号分隔）不能直接放进 <code>$&lt;&gt;</code>（如 <code>$&lt;$&lt;COMPILE_LANGUAGE:C&gt;:${FLAGS}&gt;</code>），分号会被压成一个参数导致选项串在一起；修法：选项内联成单字符串</td><td>第 9 课</td></tr>
+    <tr><td><strong>HAL（硬件抽象层）</strong></td><td>把外设寄存器操作封装成"结构体 + 函数"的驱动库（如 <code>HAL_GPIO_Init</code>）；在 CMake 中做成独立 STATIC 库 target，<code>PUBLIC</code> include/宏 传递给链接者</td><td>第 10 课</td></tr>
+    <tr><td><strong>HAL 模块开关</strong></td><td>ST 控制 HAL 体积的机制：<code>option</code> → <code>configure_file</code> 生成 <code>stm32f4xx_hal_conf.h</code>（<code>#cmakedefine HAL_xxx_MODULE_ENABLED</code>）→ 头文件/源码里 <code>#ifdef</code> 决定编译与否。宏名必须与变量名一致</td><td>第 10 课</td></tr>
+    <tr><td><strong>CMakePresets.json</strong></td><td>把常用配置（生成器、缓存变量、工具链）存成可命名、可继承的预设</td><td>第 5 课</td></tr>
+    <tr><td><strong>find_package</strong></td><td>查找并加载第三方包/库的机制（配合 <code>FetchContent</code> 等）。两种模式：模块模式（执行 <code>FindXXX.cmake</code>）/ 配置模式（加载库自带的 <code>XXXConfig.cmake</code>）；<code>REQUIRED</code> = 找不到即报错</td><td>第 7 课</td></tr>
+    <tr><td><strong>IMPORTED target</strong></td><td>描述"外部已存在"的目标（如 <code>XXX::XXX</code>），不参与构建，只提供头文件路径/链接库；用法同普通 target</td><td>第 7 课</td></tr>
+    <tr><td><strong>FetchContent</strong></td><td>配置期从 git 拉取依赖源码到 <code>build/_deps/</code> 并 <code>add_subdirectory</code>，是 CMake 原生的依赖管理</td><td>第 7 课</td></tr>
+    <tr><td><strong>CMAKE_MODULE_PATH</strong></td><td>find_package 模块模式搜索 <code>FindXXX.cmake</code> 的路径列表（用 <code>list(PREPEND ...)</code> 加入自定义路径）</td><td>第 7 课</td></tr>
+    <tr><td><strong>生成器表达式</strong>（generator expression）</td><td>形如 <code>$&lt;...&gt;</code>，在<strong>生成期</strong>按条件求值（如按配置 Debug/Release 给不同选项）</td><td>第 5 课</td></tr>
+    <tr><td><strong>配置期 / 生成期</strong>（configure-time / generate-time）</td><td>CMake 的两种求值时点：<code>${}</code>、<code>if()</code>、<code>configure_file</code> 在配置期（执行脚本时）；<code>$&lt;&gt;</code> 在生成期（生成构建脚本时）。记法：<code>${}</code> 现在就能算，<code>$&lt;&gt;</code> 要等生成时才知道</td><td>第 5 课</td></tr>
+    <tr><td><strong>#cmakedefine</strong></td><td>config.h.in 模板里的指令：同名 CMake 变量为真 → 生成 <code>#define</code>；为假 → 注释掉。<strong>宏名必须和变量名完全一致</strong></td><td>第 5 课</td></tr>
+  </tbody>
+</table>
+
+<h2>常见命令速查</h2>
+<table>
+  <thead>
+    <tr><th>命令</th><th>一句话作用</th><th>所属主题</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>cmake_minimum_required(VERSION x.y)</code></td><td>声明最低 CMake 版本（顺便开启对应 policy 行为）</td><td>第 1 课</td></tr>
+    <tr><td><code>project(name ...)</code></td><td>声明工程名与语言</td><td>第 1 课</td></tr>
+    <tr><td><code>add_executable / add_library</code></td><td>创建可执行/库 target</td><td>第 3 课</td></tr>
+    <tr><td><code>target_include_directories / target_compile_definitions / target_link_libraries / target_compile_options</code></td><td>给 target 加头文件路径 / 宏定义 / 链接依赖 / 编译选项</td><td>第 3 课</td></tr>
+    <tr><td><code>set(VAR value)</code></td><td>给普通变量赋值</td><td>第 2 课</td></tr>
+    <tr><td><code>option(NAME desc default)</code></td><td>声明一个布尔缓存开关</td><td>第 5 课</td></tr>
+    <tr><td><code>message(...)</code></td><td>向终端打印信息（调试 CMake 脚本的基本手段）</td><td>第 2 课</td></tr>
+    <tr><td><code>add_subdirectory(dir)</code></td><td>把子目录的 CMakeLists.txt 也纳入配置</td><td>第 4 课</td></tr>
+    <tr><td><code>function / macro</code></td><td>定义可复用命令</td><td>第 4 课</td></tr>
+  </tbody>
+</table>
+
+<footer>
+  <p>CMake 教学工作区 · <a href="01-构建系统概念地图.html">概念地图</a> · <a href="../lessons/0001-构建系统的世界观.html">第 1 课</a></p>
+</footer>
+
+</body>
+</html>

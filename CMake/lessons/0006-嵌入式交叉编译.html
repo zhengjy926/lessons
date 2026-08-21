@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 6 课 · 嵌入式交叉编译：用 CMake 构建 ARM 固件</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0006 · CMake 教学工作区</p>
+  <h1>嵌入式交叉编译：用 CMake 构建 ARM 固件</h1>
+  <p class="sub">主线高潮。你在"编译过程的底层原理"里已经<strong>手动</strong>用 clang 交叉编译过 Cortex-M4。现在把这一切交给 CMake——用工具链文件、链接脚本、烧录目标，构建真正的 ARM 固件。</p>
+  <p class="meta">预计 30 分钟 · 需要终端 · 回顾：<a href="../../计算机/编译过程的底层原理/lessons/0001-编译之旅总览.html">编译原理 0001</a> 与 <a href="../../计算机/编译过程的底层原理/lessons/0007-从ELF到烧录文件.html">0007</a> · C 类比：<a href="../reference/03-用C的眼睛看CMake.html">参考 03</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：学完你能用一条 <code>cmake --preset arm</code> 把裸机 C 代码编译成放在正确 Flash/RAM 地址的 <code>firmware.elf</code> 和 <code>firmware.bin</code>，并且理解工具链文件每一行的含义——这正是 MISSION 里"用 CMake 管理嵌入式多平台构建"的核心能力。</div>
+
+<h2>1 · 原理核心：什么是交叉编译，CMake 怎么"知道"</h2>
+<p>前 5 课 CMake 都在为你本机（x86）构建。现在目标换成 ARM——<strong>交叉编译</strong>：用宿主机（你的电脑）上的工具，产出目标机（Cortex-M）上运行的代码。关键在于：</p>
+
+<blockquote><strong>CMake 默认不知道你在交叉编译。</strong>它只会"用本机的编译器、按本机的方式链接"。而<strong>工具链文件（toolchain file）</strong>就是专门用来告诉它"目标世界长什么样"的文件。</blockquote>
+
+<p>这就是 MISSION 里"同一套 CMake 工程在桌面 / STM32 之间切换"的开关：<strong>桌面构建 = 不带工具链文件；嵌入式构建 = <code>-DCMAKE_TOOLCHAIN_FILE=...</code></strong>。工具链文件必须在 <code>project()</code> 之前生效——所以它通过命令行或 preset 传入，而不是写在 CMakeLists.txt 里。</p>
+
+<div class="note"><strong>和编译原理课的联系</strong>：你在 0001 里手动敲过 <code>clang --target=arm-none-eabi -mcpu=cortex-m4 -mthumb ...</code>。工具链文件里的 <code>CMAKE_C_COMPILER_TARGET arm-none-eabi</code> 就是那个 <code>--target</code>——CMake 只是替你把命令行拼好了。</div>
+
+<h2>2 · 工具链文件解剖（本课核心）</h2>
+<p><code>labs/0006/toolchain-arm-none-eabi.cmake</code>，每一行都有它的理由：</p>
+<pre><code>set(CMAKE_SYSTEM_NAME Generic)              <span class="cmt"># 裸机：没有 OS。CMake 看到它才进入"交叉编译模式"</span>
+set(CMAKE_SYSTEM_PROCESSOR armv7-m)         <span class="cmt"># 目标处理器</span>
+
+set(CMAKE_C_COMPILER clang)                 <span class="cmt"># 编译器用 clang</span>
+set(CMAKE_C_COMPILER_TARGET arm-none-eabi)  <span class="cmt"># clang 的 --target：交叉到 ARM 裸机</span>
+set(CMAKE_ASM_COMPILER clang)
+set(CMAKE_ASM_FLAGS "--target=arm-none-eabi -mcpu=cortex-m4 -mthumb" ...)  <span class="cmt"># ASM 要单独给（见坑2）</span>
+
+set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)  <span class="cmt"># 见坑1</span>
+set(CMAKE_OBJCOPY llvm-objcopy)             <span class="cmt"># 工具显式点名</span>
+set(CMAKE_MAKE_PROGRAM "...ninja.exe" ...)  <span class="cmt"># 见坑3</span></code></pre>
+
+<div class="warn"><strong>四个坑（两个当场踩到、两个预防性）</strong>：
+<ol>
+  <li><strong>裸机无法"试链接"</strong>：配置期 CMake 会编译一个测试程序来验证编译器。裸机没有启动代码/标准库，链接必失败 → 用 <code>CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY</code> 让它只试编译成静态库。（这个是<strong>预防性</strong>加的：不设这行，配置期就会报链接错误。）</li>
+  <li><strong>ASM 不吃 <code>CMAKE_C_COMPILER_TARGET</code></strong>：<code>--target</code> 只自动加到 C/C++ 编译，汇编文件默认还按主机目标汇编 → 必须给 <code>CMAKE_ASM_FLAGS</code> 显式加 <code>--target=arm-none-eabi -mcpu=cortex-m4 -mthumb</code>（<strong>当场踩到</strong>：汇编 <code>startup.s</code> 报 "invalid instruction mnemonic 'b'"）。</li>
+  <li><strong>交叉模式不搜宿主机 PATH</strong>：进入交叉编译后 CMake 不再从 PATH 找 ninja 等工具 → 要么在工具链文件里写 <code>CMAKE_MAKE_PROGRAM</code>，要么（更省事）用 preset 指定。（<strong>当场踩到</strong>：报 <code>CMAKE_MAKE_PROGRAM is not set</code>。）</li>
+  <li><strong>（PowerShell 专属）<code>-D</code> 参数要加引号</strong>：在 PowerShell 里敲 <code>-DCMAKE_TOOLCHAIN_FILE=toolchain-arm-none-eabi.cmake</code> 时，未加引号的 <code>-D</code> 值会被 PowerShell 解析错，报 <code>Could not find toolchain file: "toolchain-arm-none-eabi"</code>（<code>.cmake</code> 扩展名丢了）。正确写法：<code>"-DCMAKE_TOOLCHAIN_FILE=..."</code>。（<strong>当场踩到</strong>；用 preset 可完全绕开它。）</li>
+</ol></div>
+
+<div class="note"><strong>另一个小坑（修法已在第 4 节）</strong>：<code>target_compile_options</code> 会把选项同时传给 target 里的 <strong>汇编文件</strong>，导致 <code>-ffreestanding</code>/<code>-nostartfiles</code> 这类 C 专属选项在汇编时报 "unused" 警告。解决：用 <code>$&lt;$&lt;COMPILE_LANGUAGE:C&gt;:...&gt;</code> 生成器表达式把选项限定到 C 语言——这也正是第 5 课"生成期求值"的实战用法。</div>
+
+<h2>3 · 裸机工程三件套（你已经会在编译原理课搭）</h2>
+<table>
+  <thead>
+    <tr><th>文件</th><th>作用</th><th>说明</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>startup.s</code></td><td>向量表 + Reset_Handler</td><td>设置栈 → 拷 .data → 清 .bss → 跳 main（ARMv7-M 启动序列，你学过）</td></tr>
+    <tr><td><code>linker.ld</code></td><td>Flash/RAM 布局</td><td>代码→<code>0x08000000</code>（Flash），数据→<code>0x20000000</code>（RAM）；导出 <code>__data_load</code> 等符号给启动代码</td></tr>
+    <tr><td><code>src/main.c</code></td><td>你的固件逻辑</td><td>示意点灯：写 GPIO 寄存器 + 软件延时</td></tr>
+  </tbody>
+</table>
+
+<h2>4 · CMakeLists：把三件套"接"起来</h2>
+<pre><code>project(firmware C ASM)                       <span class="cmt"># 声明需要 C 和汇编两种语言</span>
+
+add_executable(firmware startup.s src/main.c)  <span class="cmt"># 一个固件 target</span>
+
+<span class="cmt"># 编译选项只给 C（$&lt;COMPILE_LANGUAGE:C&gt; 生成器表达式，回顾第 5 课）</span>
+target_compile_options(firmware PRIVATE
+    $&lt;$&lt;COMPILE_LANGUAGE:C&gt;:-mcpu=cortex-m4 -mthumb -ffreestanding -nostdlib&gt;)
+
+<span class="cmt"># 链接：clang 驱动 lld，按链接脚本布局（回顾 0001：-fuse-ld=lld -T linker.ld）</span>
+target_link_options(firmware PRIVATE
+    -nostdlib -fuse-ld=lld -T ${CMAKE_CURRENT_SOURCE_DIR}/linker.ld)
+
+<span class="cmt"># 构建后自动 objcopy 出 .bin（回顾 0007）</span>
+add_custom_command(TARGET firmware POST_BUILD
+    COMMAND ${CMAKE_OBJCOPY} -O binary $&lt;TARGET_FILE:firmware&gt; ${CMAKE_CURRENT_BINARY_DIR}/firmware.bin
+    COMMENT "生成 firmware.bin")</code></pre>
+
+<h2>5 · 动手：一键交叉编译（labs/0006）</h2>
+<p>工程自带 <code>CMakePresets.json</code>（第 5 课）——把工具链文件、ninja 路径都包进 preset：</p>
+<pre><code>cd f:\note\CMake\labs\0006
+cmake --preset arm          <span class="cmt"># 等价于长命令：-G Ninja -DCMAKE_TOOLCHAIN_FILE=... -DCMAKE_MAKE_PROGRAM=...</span>
+cmake --build build</code></pre>
+<p>构建产物：<code>build/firmware</code>（ELF）+ <code>build/firmware.bin</code>（224 字节，纯机器码，可烧录）。</p>
+
+<h3>用你在编译原理课学的工具检查它</h3>
+<pre><code><span class="cmt"># 1. 是 ARM 可执行文件吗？（应为 EXEC + ARM，入口在 Flash）</span>
+llvm-readelf -h build/firmware
+  Type:   EXEC (Executable file)
+  Machine: ARM
+  Entry point address:  0x8000051
+
+<span class="cmt"># 2. 段地址对吗？（向量表→0x08000000 Flash；数据→0x20000000 RAM）</span>
+llvm-readelf -S build/firmware
+  [ 1] .isr_vector  PROGBITS  08000000 ...   <span class="cmt">← Flash 起始</span>
+  [ 4] .bss         NOBITS    20000000 ...   <span class="cmt">← RAM</span>
+
+<span class="cmt"># 3. bin 前 8 字节是向量表（回顾 0007）：初始栈顶 + Reset_Handler 地址</span>
+llvm-objdump -s build/firmware.bin | Select-Object -First 1</code></pre>
+
+<div class="tip"><strong>对比手动 vs CMake</strong>：你在编译原理 0001 里手敲了 4 条命令完成编译+链接；现在 <code>cmake --preset arm && cmake --build build</code> 两条命令，且下次改代码只需 <code>cmake --build build</code>（增量！）。这就是构建系统给你省下的"书目管理"。</div>
+
+<h2>6 · 精读推荐（本课的原始资料）</h2>
+<ul>
+  <li><strong>必读</strong>：Mastering CMake 的 <a href="https://cmake.org/cmake/help/book/mastering-cmake/chapter/Cross%20Compiling%20With%20CMake.html">Cross Compiling With CMake</a> 章节——工具链文件的权威讲解，本课就是它的实操压缩版。</li>
+  <li><strong>官方文档</strong>：<a href="https://cmake.org/cmake/help/latest/manual/cmake-toolchains.7.html">cmake-toolchains(7)</a> 手册（CMAKE_SYSTEM_NAME、TRY_COMPILE 等变量的完整定义）。</li>
+  <li><strong>链接器</strong>：回顾编译原理课 <a href="../../计算机/编译过程的底层原理/lessons/0006-链接与链接脚本.html">0006 链接与链接脚本</a>——linker.ld 的每一条你都能解释了。</li>
+</ul>
+
+<h2>7 · 小测验（凭记忆回答，再点选项看反馈）</h2>
+<div class="quiz">
+
+  <div class="question" data-correct="2">
+    <p class="qnum">Q1</p>
+    <p class="qtext">CMake 什么时候知道自己要交叉编译？</p>
+    <div class="choices">
+      <button class="choice">A. 从源码里的 #include 判断</button>
+      <button class="choice">B. 看目标文件名后缀</button>
+      <button class="choice">C. 通过 CMAKE_TOOLCHAIN_FILE 传入工具链文件</button>
+      <button class="choice">D. 永远不知道</button>
+    </div>
+    <p class="feedback">C。CMake 默认按本机构建；只有通过 -DCMAKE_TOOLCHAIN_FILE（或 preset）传入工具链文件才进入交叉模式。工具链文件须在 project() 前生效。</p>
+  </div>
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q2</p>
+    <p class="qtext">裸机交叉编译时，为什么必须设 CMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY？</p>
+    <div class="choices">
+      <button class="choice">A. 让编译更快</button>
+      <button class="choice">B. 配置期试编译若链接可执行文件会因无启动代码失败</button>
+      <button class="choice">C. 让 CMake 不检查编译器</button>
+      <button class="choice">D. 让生成器用静态库</button>
+    </div>
+    <p class="feedback">B。配置期 CMake 会"试编译"验证编译器；裸机无启动代码/标准库，链接测试程序必失败，所以改成只试编译静态库。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q3</p>
+    <p class="qtext">为什么汇编文件（startup.s）要单独给 --target 选项？</p>
+    <div class="choices">
+      <button class="choice">A. CMAKE_C_COMPILER_TARGET 只对 C/C++ 生效，ASM 要另设</button>
+      <button class="choice">B. 汇编不需要目标平台</button>
+      <button class="choice">C. ASM 必须用另一个编译器</button>
+      <button class="choice">D. 汇编和 C 不能在一个 target</button>
+    </div>
+    <p class="feedback">A。--target（CMAKE_C_COMPILER_TARGET）只自动加到 C/C++；汇编文件要用 CMAKE_ASM_FLAGS 显式给 --target=-mcpu=-mthumb，否则会按主机目标汇编报错。</p>
+  </div>
+
+  <div class="question" data-correct="3">
+    <p class="qnum">Q4</p>
+    <p class="qtext">同一套 CMake 工程，桌面构建和嵌入式构建如何切换？</p>
+    <div class="choices">
+      <button class="choice">A. 改 CMakeLists.txt 里的 target</button>
+      <button class="choice">B. 换一台电脑</button>
+      <button class="choice">C. 把源码拷到不同目录</button>
+      <button class="choice">D. 配置时带不带工具链文件</button>
+    </div>
+    <p class="feedback">D。桌面构建不带工具链文件；嵌入式构建 -DCMAKE_TOOLCHAIN_FILE=xxx（或 preset）。这正是 MISSION"同一套工程多平台"的实现方式。</p>
+  </div>
+
+</div>
+
+<div class="q-callout note"><strong>有问题就问</strong>：工具链文件的坑（试编译、ASM target、宿主工具）是交叉编译的三大入门坎，卡住随时问我。下一课 <strong>依赖与 find_package</strong>（含把 STM32 驱动/第三方库接进来的方式）——之后就能把固件工程真正工程化了。</div>
+
+<footer>
+  <p>CMake 教学工作区 · <a href="../reference/01-构建系统概念地图.html">概念地图</a> · <a href="../reference/03-用C的眼睛看CMake.html">用 C 的眼睛看 CMake</a> · 实验在 <code>labs/0006/</code></p>
+</footer>
+
+</body>
+</html>

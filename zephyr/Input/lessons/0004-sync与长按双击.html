@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 4 课 · sync 与长按双击</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0004 · Input 教学工作区</p>
+  <h1>sync 与长按双击</h1>
+  <p class="sub">两块容易混在一起的知识：<code>input_event.sync</code> 表示「这一批是否报齐」；长按/双击是总线中间的伪设备，在时间上把多次 press/release 解释成新 code。原理与你板四键上的 DT 草稿同步讲。</p>
+  <p class="meta">预计 50–70 分钟 · 建议第 3 课日志已通 · <a href="../reference/04-sync标志速查.html">sync 速查</a> · <a href="../reference/05-长按与双击速查.html">长按双击速查</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：能用自己的话区分 sync 与「同步模式」；能解释 longpress / double-tap 在事件流里的位置；能在板级 dts（或 overlay）里为 key0 写长按、为 key1 写双击，并在回调日志里认出映射后的 code。</div>
+
+<h2>1 · 先划清两件事</h2>
+<table>
+  <thead>
+    <tr><th>概念</th><th>解决什么</th><th>不是什么</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>evt-&gt;sync</code></td>
+      <td>同一次采样里，多条事件是否已经报完（设备到稳定点）</td>
+      <td>不是长按计时；也不是 <code>CONFIG_INPUT_MODE_SYNCHRONOUS</code></td>
+    </tr>
+    <tr>
+      <td>longpress / double-tap</td>
+      <td>在时间上解释多次 KEY press/release，产出新键码</td>
+      <td>不替代 gpio-keys；是叠在后面的伪设备</td>
+    </tr>
+  </tbody>
+</table>
+<p>官方总览（<a href="https://docs.zephyrproject.org/latest/services/input/index.html">Input</a>）：复杂设备可先报多条事件，在输出稳定时置 <code>sync</code>；同页列出的通用驱动里包含 <code>zephyr,input-longpress</code> 与 <code>zephyr,input-double-tap</code>。</p>
+
+<!-- ========== Part A: sync ========== -->
+<h2>2 · sync：这一批齐了没有</h2>
+<p>一次 <code>input_event</code> 只描述<strong>一个实体</strong>的变化（一颗键或一根轴）。官方说同步位表示设备达到稳定状态——例如多轴设备把各轴都报完了。</p>
+
+<blockquote>
+  <code>sync=0</code>：「先记着，后面还有」；<code>sync=1</code>：「这批齐了，可以处理完整状态」。
+</blockquote>
+
+<h3>2.1 你的 GPIO 按键：几乎总是 1</h3>
+<p><code>gpio-keys</code> 驱动每次上报都是（本机 <code>drivers/input/input_gpio_keys.c</code>）：</p>
+<pre><code>input_report_key(dev, pin_cfg-&gt;zephyr_code, new_pressed, true, K_FOREVER);
+<span class="cmt">/*                                              ↑ sync = true */</span></code></pre>
+<p>一颗键的一次按下/松开本身就是完整信息，没有「还要再报一根轴」。所以第 3 课里写：</p>
+<pre><code>if (evt-&gt;sync == 0) {
+    return;
+}</code></pre>
+<p>对四键几乎挡不住任何东西——但养成习惯有好处，以后接触摸坐标时同一套过滤仍然正确。</p>
+
+<p>按 key0 时日志语义：</p>
+<pre><code>type=KEY  code=11  value=1  sync=1   <span class="cmt">/* 按下，一条就完整 */</span>
+type=KEY  code=11  value=0  sync=1   <span class="cmt">/* 松开，一条也完整 */</span></code></pre>
+
+<h3>2.2 多轴例子：为什么需要 sync</h3>
+<p>轨迹球/鼠标类驱动常这样报（如 <code>pmw3610</code>）：</p>
+<pre><code>input_report_rel(dev, axis_x, x, false, K_FOREVER);  <span class="cmt">/* X：sync=0 */</span>
+input_report_rel(dev, axis_y, y, true,  K_FOREVER);  <span class="cmt">/* Y：sync=1 */</span></code></pre>
+<pre><code>① REL_X  +3  sync=0   <span class="cmt">/* 先更新缓存 X，先别画 */</span>
+② REL_Y  -1  sync=1   <span class="cmt">/* XY 齐了，再更新光标 */</span></code></pre>
+<p>若在 ① 就动光标，Y 还是旧值，画面会抖。应用应：中间事件只攒坐标；<code>sync==1</code> 时再用完整状态。</p>
+
+<pre><code>static int16_t last_x, last_y;
+
+static void on_input(struct input_event *evt, void *user_data)
+{
+    if (evt-&gt;type == INPUT_EV_REL) {
+        if (evt-&gt;code == INPUT_REL_X) {
+            last_x = evt-&gt;value;
+        }
+        if (evt-&gt;code == INPUT_REL_Y) {
+            last_y = evt-&gt;value;
+        }
+    }
+    if (!evt-&gt;sync) {
+        return;
+    }
+    printk("stable x=%d y=%d\n", last_x, last_y);
+}</code></pre>
+
+<div class="warn"><strong>易混名</strong>：<code>CONFIG_INPUT_MODE_SYNCHRONOUS</code> = 回调是否在驱动上报的上下文里<strong>立刻</strong>执行（相对线程队列）。名字里也有 synchronous，但管的是执行模型，不是 <code>evt-&gt;sync</code> 这一位。速查：<a href="../reference/04-sync标志速查.html">参考 04</a>。</div>
+
+<!-- ========== Part B: longpress / double-tap ========== -->
+<h2>3 · 长按 / 双击：总线中间的伪设备</h2>
+<p><code>gpio-keys</code> <strong>不会</strong>告诉你「这是长按」。它只报原始 KEY press/release。Zephyr 提供两个伪设备（仍走同一条 Input 总线）：</p>
+<ul>
+  <li><a href="https://docs.zephyrproject.org/latest/build/dts/api/bindings/input/zephyr%2Cinput-longpress.html">zephyr,input-longpress</a>：听键事件 → 产出短按码 / 长按码</li>
+  <li><a href="https://docs.zephyrproject.org/latest/build/dts/api/bindings/input/zephyr%2Cinput-double-tap.html">zephyr,input-double-tap</a>：听键事件 → 产出双击码</li>
+</ul>
+
+<div class="pipeline">
+  <div class="pipe-stage">
+    <div class="st">gpio-keys</div>
+    <div class="io">KEY_0 press/release</div>
+    <div class="tool">硬件前端</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">longpress / double-tap</div>
+    <div class="io">听 code，开定时器</div>
+    <div class="tool">再 report 新 code</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">你的回调</div>
+    <div class="io">认 KEY_A / KEY_X / KEY_C</div>
+    <div class="tool">打日志或业务</div>
+  </div>
+</div>
+<p>实现上它们内部也是 <code>INPUT_CALLBACK_DEFINE</code> 订阅上游，再用 <code>input_report_key(..., true, ...)</code> 往下抛——上报时 sync 几乎总是 1（单键语义）。</p>
+
+<h3>3.1 长按怎么判定（源码语义）</h3>
+<p>见 <code>subsys/input/input_longpress.c</code>：</p>
+<ol>
+  <li>收到 <code>value=1</code> → 启动 <code>long-delay-ms</code> 定时器</li>
+  <li>定时器先到 → 报 <strong>long-codes</strong> 的 pressed</li>
+  <li>定时器前松开 → 取消定时器；若配置了 <code>short-codes</code>，报一对 short press+release</li>
+  <li>长按已触发后松开 → 再报 long-codes 的 released</li>
+</ol>
+
+<h3>3.2 双击怎么判定</h3>
+<p>见 <code>subsys/input/input_double_tap.c</code>：</p>
+<ol>
+  <li>第一次按下 → 记「已点一次」，开 <code>double-tap-delay-ms</code> 窗口</li>
+  <li>窗口内第二次按下 → 报 <strong>double-tap-codes</strong> 的 press+release</li>
+  <li>窗口超时仍无第二次 → 只清标记，<strong>不</strong>单独报「单击成功」码</li>
+</ol>
+<div class="warn"><strong>双击绑定的局限</strong>：没有 longpress 那种 short-codes。单击仍只能从原始 gpio-keys 事件看；双击时你会看到两次原始 KEY + 一次双击码。</div>
+
+<!-- ========== Practice ========== -->
+<h2>4 · 实操：在你板上挂伪设备</h2>
+<p>板文件：<code>D:\Zephyr\myapps\boards\my\my_stm32f407zg\my_stm32f407zg.dts</code><br>
+（也可放到应用 overlay，结构相同。确保已有 <code>#include &lt;zephyr/dt-bindings/input/input-event-codes.h&gt;</code>。）</p>
+<p>综合示例约定：</p>
+<ul>
+  <li><strong>key0</strong> → 长按伪设备（短按→A，长按→X）</li>
+  <li><strong>key1</strong> → 双击伪设备（双击→C）</li>
+  <li>key2 / key3 仍只报原始码，方便对照</li>
+</ul>
+
+<p>在根节点 <code>/</code> 内、与 <code>gpio_keys</code> 同级，追加（父节点 label 需与你 dts 一致，当前为 <code>gpio_keys</code>）：</p>
+<pre><code>longpress0: longpress_0 {
+    compatible = "zephyr,input-longpress";
+    input = &lt;&amp;gpio_keys&gt;;
+    input-codes = &lt;INPUT_KEY_0&gt;;
+    short-codes = &lt;INPUT_KEY_A&gt;;
+    long-codes  = &lt;INPUT_KEY_X&gt;;
+    long-delay-ms = &lt;1000&gt;;
+};
+
+double_tap0: double_tap_0 {
+    compatible = "zephyr,input-double-tap";
+    input = &lt;&amp;gpio_keys&gt;;
+    input-codes = &lt;INPUT_KEY_1&gt;;
+    double-tap-codes = &lt;INPUT_KEY_C&gt;;
+    double-tap-delay-ms = &lt;300&gt;;
+};</code></pre>
+
+<div class="note"><strong>Kconfig</strong>：有对应 DT 节点时，<code>CONFIG_INPUT_LONGPRESS</code> / <code>CONFIG_INPUT_DOUBLE_TAP</code> 通常会因依赖自动启用（见 <code>subsys/input/Kconfig</code>）。一般只需保持 <code>CONFIG_INPUT=y</code>。构建后可在 <code>.config</code> 里搜确认。</div>
+
+<h3>4.1 扩展第 3 课回调，认出新码</h3>
+<p>在 <code>key_name()</code>（或等价 switch）里加上映射名，例如：</p>
+<pre><code>case INPUT_KEY_A: return "key0-short";
+case INPUT_KEY_X: return "key0-long";
+case INPUT_KEY_C: return "key1-dbl";</code></pre>
+<p>若仍用 <code>INPUT_CALLBACK_DEFINE(NULL, …)</code>，短按 key0 时日志里可能<strong>先</strong>看到原始 <code>key0</code> press/release，<strong>再</strong>看到 <code>key0-short</code>。这是预期行为：伪设备不吞掉上游事件。</p>
+<p>只想听映射结果时，可改为只订阅伪设备（设备指针来自 DT）：</p>
+<pre><code>INPUT_CALLBACK_DEFINE(DEVICE_DT_GET(DT_NODELABEL(longpress0)), on_longpress_only, NULL);</code></pre>
+
+<h3>4.2 建议验证步骤</h3>
+<ol>
+  <li>构建烧录后，短按 key0（&lt;1s）：应出现 <code>key0-short</code>（及原始 key0）</li>
+  <li>长按 key0（&gt;1s）：约 1s 出现 <code>key0-long</code> pressed，松手再 released</li>
+  <li>300 ms 内连按两下 key1：出现 <code>key1-dbl</code></li>
+  <li>只按一下 key1：有原始 key1，<strong>没有</strong> key1-dbl</li>
+</ol>
+<p>完整属性表与时间线：<a href="../reference/05-长按与双击速查.html">参考 05</a>。</p>
+
+<h2>5 · 两条实现路径（何时不用伪设备）</h2>
+<table>
+  <thead>
+    <tr><th>路径</th><th>适合</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>DT：longpress / double-tap</td><td>语义固定，想少写定时器，用不同 code 区分</td></tr>
+    <tr><td>回调里自写 <code>k_work_delayable</code></td><td>三击、分级长按、与复杂 UI 状态机强绑定</td></tr>
+  </tbody>
+</table>
+<p>蜂鸣器 PF8、触摸 PA5 仍不进本课：长按成功后「响一声」属于输出联动，可在认出 <code>INPUT_KEY_X</code> 后再做。</p>
+
+<h2>6 · 本课主读物（Primary source）</h2>
+<ul>
+  <li><a href="https://docs.zephyrproject.org/latest/services/input/index.html"><strong>Input</strong></a> —— 重读 Input Events 段里对 synchronization bit 的说明</li>
+  <li><a href="https://docs.zephyrproject.org/latest/build/dts/api/bindings/input/zephyr%2Cinput-longpress.html"><strong>zephyr,input-longpress</strong></a> —— 含 short/long 示例时间线</li>
+  <li><a href="https://docs.zephyrproject.org/latest/build/dts/api/bindings/input/zephyr%2Cinput-double-tap.html">zephyr,input-double-tap</a> —— 属性表</li>
+</ul>
+<p>读完合上，凭记忆回答：按键场景 sync 为何几乎总是 1？长按短按分别变成哪两个新 code（本课约定）？默不出就打开参考 04 / 05。</p>
+
+<h2>7 · 小测验（提取练习）</h2>
+<div class="quiz">
+  <div class="question" data-correct="1">
+    <p class="qnum">QUESTION 1 / 4</p>
+    <p class="qtext">input_event.sync 位主要表示什么？</p>
+    <div class="choices">
+      <button class="choice">回调必须在中断里执行</button>
+      <button class="choice">本批相关事件已报齐</button>
+      <button class="choice">按键已超过长按阈值</button>
+    </div>
+    <p class="feedback">对：官方称 synchronization bit 表示设备达到稳定状态；长按由伪设备定时器判定。</p>
+  </div>
+
+  <div class="question" data-correct="2">
+    <p class="qnum">QUESTION 2 / 4</p>
+    <p class="qtext">gpio-keys 上报单次按键时 sync 通常是？</p>
+    <div class="choices">
+      <button class="choice">总是 0 表示未完成</button>
+      <button class="choice">随机取决于消抖</button>
+      <button class="choice">几乎总是 1 已完整</button>
+    </div>
+    <p class="feedback">对：驱动调用 input_report_key 时 sync 传 true；单键一次就是完整信息。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">QUESTION 3 / 4</p>
+    <p class="qtext">input-longpress 在事件流中扮演什么角色？</p>
+    <div class="choices">
+      <button class="choice">听原始键再报新码</button>
+      <button class="choice">替换掉 gpio-keys 驱动</button>
+      <button class="choice">只改 Kconfig 不计时</button>
+    </div>
+    <p class="feedback">对：伪设备订阅上游 KEY，再 input_report_key 抛出 short/long 码。</p>
+  </div>
+
+  <div class="question" data-correct="1">
+    <p class="qnum">QUESTION 4 / 4</p>
+    <p class="qtext">只单击一次挂了 double-tap 的键，双击设备会？</p>
+    <div class="choices">
+      <button class="choice">仍报双击码一次</button>
+      <button class="choice">不报双击成功码</button>
+      <button class="choice">改报 short-codes</button>
+    </div>
+    <p class="feedback">对：双击绑定没有 short-codes；窗口内无第二次按下则不产生双击码。</p>
+  </div>
+
+  <button class="reset" type="button">重做本课测验</button>
+</div>
+
+<h2>8 · 下一课预告</h2>
+<p>已开课：<a href="0005-联动输出与设备过滤.html">第 5 课 · 联动输出与设备过滤</a>（A 联动 LED/蜂鸣器；B 只订伪设备；C 触摸 PA5 汇入总线）。有疑问随时问我。</p>
+
+<div class="q-callout note"><strong>跟老师互动</strong>：加上 longpress / double-tap 后，把串口几行日志（短按、长按、双击各一次）贴过来，我帮你看原始码与映射码是否都对。卡在 DT 节点名或 <code>input = &lt;&amp;gpio_keys&gt;</code> 也对症问。</div>
+
+<footer>
+  <p>Input 教学工作区 · <a href="../MISSION.md">MISSION</a> · <a href="../RESOURCES.md">RESOURCES</a> · <a href="../reference/04-sync标志速查.html">参考 04</a> · <a href="../reference/05-长按与双击速查.html">参考 05</a> · <a href="0003-应用回调打印按键事件.html">第 3 课</a></p>
+</footer>
+
+</body>
+</html>

@@ -1,0 +1,13 @@
+#ifndef CONFIG_H
+#define CONFIG_H
+
+/* 本文件由 CMake configure_file 从 config.h.in 生成，请勿手改 */
+
+#define APP_NAME "@PROJECT_NAME@"      /* @VAR@：把变量值替换进来 */
+#define APP_VERSION "@APP_VERSION@"
+
+/* #cmakedefine：变量为真 → #define ENABLE_EXTRA；为假 → 注释掉
+   注意：宏名必须和 CMake 变量名完全一致（这里是 option 名 ENABLE_EXTRA） */
+#cmakedefine ENABLE_EXTRA
+
+#endif

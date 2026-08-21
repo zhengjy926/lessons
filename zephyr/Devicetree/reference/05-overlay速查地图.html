@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>参考 05 · overlay 速查地图</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Reference · 参考文档</p>
+  <h1>overlay 速查地图</h1>
+  <p class="sub">应用专属补丁：语法、放置位置、自动发现规则、验证方法，一页查完。</p>
+  <p class="meta">配套课程：<a href="../lessons/0005-overlay应用补丁不动板文件.html">第 5 课</a> · 来源：<a href="https://docs.zephyrproject.org/latest/build/dts/howtos.html#set-devicetree-overlays">HOWTOs · Set devicetree overlays</a></p>
+</header>
+
+<h2>一句话本质</h2>
+<blockquote>
+  overlay 是和板 dts <strong>相同语法</strong>的补丁文件，构建时<strong>最后合入</strong>，因此对板 dts 的修改具有最高优先级。放应用目录，不碰板文件。
+</blockquote>
+
+<h2>合并顺序</h2>
+<div class="pipeline">
+  <div class="pipe-stage">
+    <div class="st">SoC dtsi</div>
+    <div class="io">芯片骨架 + pinctrl 标签</div>
+    <div class="tool">共享</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">板 dts</div>
+    <div class="io">板级硬件描述</div>
+    <div class="tool">共享</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">overlay</div>
+    <div class="io">应用专属修改</div>
+    <div class="tool">优先级最高</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">zephyr.dts</div>
+    <div class="io">合并后最终树</div>
+    <div class="tool">以此为准</div>
+  </div>
+</div>
+
+<h2>自动发现规则（应用配置目录下）</h2>
+<table>
+  <thead><tr><th>顺序</th><th>文件名</th><th>说明</th></tr></thead>
+  <tbody>
+    <tr><td>1</td><td><code>boards/&lt;board&gt;.overlay</code></td><td>多板项目每板一份</td></tr>
+    <tr><td>2</td><td><code>socs/&lt;soc&gt;.overlay</code></td><td>与 1 叠加使用</td></tr>
+    <tr><td>3</td><td><code>app.overlay</code></td><td>只有前两步没找到时才用</td></tr>
+    <tr><td>4</td><td><code>-DDTC_OVERLAY_FILE=路径</code></td><td>命令行显式指定，任意位置</td></tr>
+    <tr><td>5</td><td><code>EXTRA_DTC_OVERLAY_FILE</code></td><td>追加在 4 之后，优先级更高</td></tr>
+  </tbody>
+</table>
+
+<div class="warn"><strong>本机路径</strong>：<code>E:\zephyr_projects\zdyz_f407\app\boards\zdyz_f407.overlay</code>（应用配置目录是 <code>app\</code>）。</div>
+
+<h2>三种写法</h2>
+
+<h3>① 覆盖已有节点（推荐，用标签）</h3>
+<pre><code>&amp;usart2 {
+    pinctrl-0 = &lt;&amp;usart2_tx_pa2 &amp;usart2_rx_pa3&gt;;
+    pinctrl-names = "default";
+    current-speed = &lt;115200&gt;;
+    status = "okay";
+};</code></pre>
+
+<h3>② 覆盖已有节点（无标签时用路径）</h3>
+<pre><code>&amp;{/soc/serial@40004400} {
+    current-speed = &lt;9600&gt;;
+};</code></pre>
+
+<h3>③ 根下新增节点（板上新零件）</h3>
+<pre><code>/ {
+    my_sensor: sensor@0 {
+        compatible = "some,vendor-sensor";
+        reg = &lt;0&gt;;
+    };
+};</code></pre>
+
+<h2>应用侧配套（Kconfig 对照）</h2>
+<table>
+  <thead><tr><th>层</th><th>文件</th><th>管什么</th></tr></thead>
+  <tbody>
+    <tr><td>DT 层</td><td><code>*.overlay</code></td><td>节点状态、引脚、chosen/aliases 等硬件描述</td></tr>
+    <tr><td>Kconfig 层</td><td><code>prj.conf</code></td><td>驱动裁剪（<code>CONFIG_SERIAL</code>、<code>CONFIG_I2C</code> …）</td></tr>
+  </tbody>
+</table>
+<p>外设没起来时，先查 overlay/板 dts 里节点是否 <code>okay</code> + 引脚对，再查对应 <code>CONFIG_*</code> 是否打开。</p>
+
+<h2>排错清单</h2>
+<table>
+  <thead><tr><th>报错 / 现象</th><th>原因与对策</th></tr></thead>
+  <tbody>
+    <tr><td><code>undefined label 'xxx'</code></td><td>标签拼错或不存在。查 SoC dtsi / pinctrl dtsi 里的实际标签名。</td></tr>
+    <tr><td>overlay 没生效</td><td>文件没放对位置（应是 <code>boards/&lt;board&gt;.overlay</code>）或构建缓存了旧配置（<code>-p always</code> 重编）。</td></tr>
+    <tr><td>节点 okay 但外设不工作</td><td>查 prj.conf：对应 <code>CONFIG_*</code> 没开。DT 与 Kconfig 都要对。</td></tr>
+    <tr><td>控制台丢了</td><td>overlay 里误改了 <code>zephyr,console</code> 或 chosen；改回或别碰它。</td></tr>
+    <tr><td>引脚被抢</td><td>两个外设引用了同一 pinctrl 标签（第 4 课冲突话题）。</td></tr>
+  </tbody>
+</table>
+
+<footer>
+  <p>Devicetree 教学工作区 · <a href="../lessons/0005-overlay应用补丁不动板文件.html">第 5 课</a> · <a href="04-pinctrl查引脚速查地图.html">参考 04</a></p>
+</footer>
+
+</body>
+</html>

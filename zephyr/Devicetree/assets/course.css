@@ -1,0 +1,196 @@
+/* ============================================================
+   course.css — Devicetree 教学工作区共享样式
+   Tufte 风格：衬线正文、留白、克制配色、适合打印
+   结构复用 West/Kconfig 教学区，主题色为 DT 橡木棕 + 青空
+   所有课程 / 参考文档共用，保持一致观感
+   ============================================================ */
+
+:root {
+  --ink:      #1a1a1a;
+  --ink-soft: #4a4a4a;
+  --paper:    #fdfdfb;
+  --accent:   #6b4f2a;   /* Devicetree 橡木棕：主色 */
+  --accent-2: #0e7490;   /* 青空：链接/工具 */
+  --good:     #1a7f37;
+  --bad:      #c62828;
+  --code-bg:  #f4f2ee;
+  --rule:     #d8d4cc;
+  --quote:    #f7f4ee;
+}
+
+* { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; }
+
+body {
+  margin: 0 auto;
+  max-width: 46rem;
+  padding: 2.5rem 1.4rem 5rem;
+  font-family: Georgia, "Times New Roman", "Songti SC", "SimSun", serif;
+  font-size: 1.06rem;
+  line-height: 1.65;
+  color: var(--ink);
+  background: var(--paper);
+}
+
+/* ---------- 标题 ---------- */
+h1, h2, h3, h4 {
+  font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  line-height: 1.25;
+  margin: 1.9em 0 0.6em;
+  color: var(--ink);
+}
+h1 { font-size: 1.75rem; border-bottom: 2px solid var(--accent); padding-bottom: .35rem; }
+h2 { font-size: 1.32rem; }
+h2::before { content: "§ "; color: var(--accent); }
+h3 { font-size: 1.12rem; color: var(--ink-soft); }
+
+header.course-head { margin-bottom: 2.2rem; }
+header.course-head .kicker {
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: .78rem; letter-spacing: .12em; text-transform: uppercase;
+  color: var(--accent); margin: 0 0 .3rem;
+}
+header.course-head h1 { border: none; margin: 0; }
+header.course-head .sub { color: var(--ink-soft); font-style: italic; margin-top: .4rem; }
+header.course-head .meta {
+  font-family: "Segoe UI", system-ui, sans-serif; font-size: .82rem;
+  color: var(--ink-soft); margin-top: .6rem;
+}
+
+/* ---------- 正文块 ---------- */
+p { margin: .7em 0; }
+strong { color: var(--ink); }
+a { color: var(--accent-2); text-decoration: none; border-bottom: 1px solid rgba(14,116,144,.35); }
+a:hover { border-bottom-color: var(--accent-2); }
+
+ul, ol { padding-left: 1.35em; }
+li { margin: .28em 0; }
+
+/* ---------- 代码 ---------- */
+code, kbd, samp {
+  font-family: "Cascadia Code", Consolas, "Courier New", monospace;
+  font-size: .9em;
+  background: var(--code-bg);
+  padding: .08em .3em;
+  border-radius: 3px;
+}
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--rule);
+  border-left: 3px solid var(--accent);
+  padding: .85em 1em;
+  overflow-x: auto;
+  border-radius: 4px;
+  font-size: .9rem;
+  line-height: 1.5;
+}
+pre code { background: none; padding: 0; font-size: 1em; }
+pre .cmt { color: #7a756c; font-style: italic; }
+pre .hl  { background: #ffe9a8; }
+
+/* ---------- 提示框 ---------- */
+.note, .warn, .tip, .q-callout {
+  border-radius: 4px;
+  padding: .7em 1em;
+  margin: 1.1em 0;
+  border-left: 4px solid;
+}
+.note  { background: var(--quote); border-left-color: var(--accent); }
+.warn  { background: #fdecea; border-left-color: var(--bad); }
+.tip   { background: #eaf5ec; border-left-color: var(--good); }
+.note strong:first-child, .warn strong:first-child, .tip strong:first-child {
+  font-family: "Segoe UI", system-ui, sans-serif; font-size: .85em; letter-spacing: .06em;
+}
+
+/* ---------- 引用 ---------- */
+blockquote {
+  margin: 1.2em 0; padding: .2em 1.1em;
+  border-left: 3px solid var(--rule);
+  color: var(--ink-soft);
+  background: var(--quote);
+}
+
+/* ---------- 表格 ---------- */
+table { border-collapse: collapse; width: 100%; margin: 1.2em 0; font-size: .95rem; }
+th, td { border: 1px solid var(--rule); padding: .45em .6em; text-align: left; vertical-align: top; }
+th { background: var(--quote); font-family: "Segoe UI", system-ui, sans-serif; font-size: .9em; }
+tr:nth-child(even) td { background: #faf9f6; }
+
+/* ---------- 流程图（用 CSS 画的简单管道） ---------- */
+.pipeline { display: flex; flex-wrap: wrap; gap: .4rem; align-items: stretch; margin: 1.4em 0; }
+.pipe-stage {
+  flex: 1 1 150px; border: 1px solid var(--rule); border-top: 3px solid var(--accent);
+  background: #fff; padding: .55em .7em; border-radius: 4px;
+  font-family: "Segoe UI", system-ui, sans-serif;
+}
+.pipe-stage .st { font-weight: 600; font-size: .92rem; }
+.pipe-stage .io { font-size: .78rem; color: var(--ink-soft); margin-top: .3em; }
+.pipe-stage .tool { font-size: .72rem; color: var(--accent-2); }
+.pipe-arrow { align-self: center; color: var(--accent); font-size: 1.2rem; }
+
+/* ---------- 对照双栏 ---------- */
+.compare {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: .7rem;
+  margin: 1.2em 0;
+}
+@media (max-width: 560px) {
+  .compare { grid-template-columns: 1fr; }
+}
+.compare .card {
+  border: 1px solid var(--rule);
+  border-top: 3px solid var(--accent);
+  border-radius: 4px;
+  padding: .7em .85em;
+  background: #fff;
+  font-family: "Segoe UI", system-ui, sans-serif;
+}
+.compare .card h4 {
+  margin: 0 0 .45em;
+  font-size: .95rem;
+  color: var(--accent);
+}
+.compare .card p { margin: .35em 0; font-family: Georgia, "Songti SC", serif; font-size: .95rem; }
+.compare .card.kconfig { border-top-color: #0f766e; }
+.compare .card.kconfig h4 { color: #0f766e; }
+
+/* ---------- 测验 ---------- */
+.quiz { margin: 1.6em 0; }
+.quiz .question {
+  border: 1px solid var(--rule); border-radius: 6px;
+  padding: 1em 1.1em; margin: 1em 0; background: #fff;
+}
+.quiz .qtext { font-weight: 600; margin: 0 0 .7em; }
+.quiz .choices { display: flex; flex-direction: column; gap: .45em; }
+.quiz button.choice {
+  text-align: left; font: inherit; cursor: pointer;
+  border: 1px solid var(--rule); border-radius: 4px;
+  background: var(--paper); padding: .5em .8em; color: var(--ink);
+  transition: background .12s, border-color .12s;
+}
+.quiz button.choice:hover:not(:disabled) { border-color: var(--accent); background: var(--quote); }
+.quiz button.choice:disabled { cursor: default; opacity: .85; }
+.quiz button.choice.correct { border-color: var(--good); background: #e6f4ea; }
+.quiz button.choice.wrong   { border-color: var(--bad);  background: #fdecea; }
+.quiz .feedback {
+  display: none; margin: .7em 0 0; padding: .5em .8em; border-radius: 4px;
+  font-size: .92rem;
+}
+.quiz .question.correct .feedback { display: block; background: #e6f4ea; }
+.quiz .question.wrong   .feedback { display: block; background: #fdecea; }
+.quiz .qnum { font-family: "Segoe UI", system-ui, sans-serif; font-size: .72rem; color: var(--ink-soft); letter-spacing: .08em; }
+.quiz .reset { font-family: "Segoe UI", system-ui, sans-serif; font-size: .8rem; margin-top: .5em; cursor: pointer; color: var(--accent-2); background:none; border:none; padding:0; text-decoration: underline; }
+
+/* ---------- 页脚 ---------- */
+footer { margin-top: 3.5rem; padding-top: 1rem; border-top: 1px solid var(--rule); font-size: .85rem; color: var(--ink-soft); }
+footer a { color: var(--ink-soft); }
+
+/* ---------- 打印 ---------- */
+@media print {
+  body { max-width: 100%; padding: 1cm; }
+  .quiz button.choice { border: 1px solid #999; }
+  .quiz .feedback { display: block !important; color: var(--good); }
+  a { color: var(--ink); border: none; }
+}

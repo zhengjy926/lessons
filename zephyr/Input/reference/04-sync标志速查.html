@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>参考 04 · sync 标志速查</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Reference · 参考文档</p>
+  <h1>sync 标志速查</h1>
+  <p class="sub"><code>input_event.sync</code>：这一批事件是否报齐。不是「同步调用回调」。</p>
+  <p class="meta">配套：<a href="../lessons/0004-sync与长按双击.html">第 4 课</a> · 来源：<a href="https://docs.zephyrproject.org/latest/services/input/index.html">Input</a></p>
+</header>
+
+<h2>一句话</h2>
+<blockquote>
+  <code>sync=0</code>：「后面还有相关事件」；<code>sync=1</code>：「这批齐了，可以按完整状态处理」。与 <code>CONFIG_INPUT_MODE_SYNCHRONOUS</code>（回调是否在上报上下文执行）是两回事。
+</blockquote>
+
+<h2>按键 vs 多轴</h2>
+<table>
+  <thead>
+    <tr><th>场景</th><th>典型上报</th><th>应用怎么做</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>gpio-keys 单键</td>
+      <td><code>input_report_key(..., true)</code>，几乎总是 sync=1</td>
+      <td>可写 <code>if (!evt-&gt;sync) return;</code>，实际很少挡住</td>
+    </tr>
+    <tr>
+      <td>鼠标 / 触控多轴</td>
+      <td>先 X/Y 等 <code>sync=false</code>，最后一条 <code>true</code></td>
+      <td>中间事件只更新缓存；<code>sync==1</code> 时再画光标/处理</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>多轴时间线（心智模型）</h2>
+<pre><code>① REL_X  value=+3  sync=0   <span class="cmt">/* 先攒着 */</span>
+② REL_Y  value=-1  sync=1   <span class="cmt">/* 本帧齐了，用缓存的 X+Y */</span></code></pre>
+
+<h2>应用骨架</h2>
+<pre><code>if (evt-&gt;type == INPUT_EV_REL) {
+    <span class="cmt">/* 按 code 更新 last_x / last_y */</span>
+}
+if (!evt-&gt;sync) {
+    return;
+}
+<span class="cmt">/* 稳定点：按键完整一次，或鼠标本帧 XY 齐 */</span></code></pre>
+
+<div class="note"><strong>正交提醒</strong>：长按 / 双击用伪设备在<strong>时间维度</strong>解释多次 press/release；<code>sync</code> 解决的是<strong>同一次采样多轴是否报齐</strong>。见 <a href="05-长按与双击速查.html">参考 05</a>。</div>
+
+<footer>
+  <p>Input 教学工作区 · <a href="../lessons/0004-sync与长按双击.html">第 4 课</a> · <a href="01-事件流地图.html">事件流地图</a></p>
+</footer>
+
+</body>
+</html>

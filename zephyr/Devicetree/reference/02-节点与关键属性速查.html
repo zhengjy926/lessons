@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>参考 02 · 节点与关键属性速查</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Reference · 参考文档</p>
+  <h1>节点与关键属性速查</h1>
+  <p class="sub">读 .dts 时的词汇表：节点、路径、label、compatible、status、reg、aliases、chosen。</p>
+  <p class="meta">配套课程：<a href="../lessons/0002-节点compatible与status.html">第 2 课</a> · 权威来源：<a href="https://docs.zephyrproject.org/latest/build/dts/intro-syntax-structure.html">Syntax and structure</a></p>
+</header>
+
+<h2>一句话本质</h2>
+<blockquote>
+  Devicetree 是一棵<strong>节点树</strong>；每个节点可有<strong>属性</strong>。<code>compatible</code> 说明硬件种类并匹配 binding/驱动；<code>status</code> 决定节点是否启用。用路径、node label、<code>/aliases</code>、<code>/chosen</code> 可以引用节点。
+</blockquote>
+
+<h2>结构词汇</h2>
+<table>
+  <thead>
+    <tr><th>术语</th><th>含义</th><th>例子</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>node</td>
+      <td>树上的一个结点，常对应一块硬件</td>
+      <td><code>a-node { ... };</code></td>
+    </tr>
+    <tr>
+      <td>path</td>
+      <td>从根拼下来的位置，类 Unix 路径</td>
+      <td><code>/a-node/a-sub-node</code></td>
+    </tr>
+    <tr>
+      <td>node label</td>
+      <td>节点短名，用 <code>&amp;label</code> 引用</td>
+      <td><code>usart1: serial@...</code></td>
+    </tr>
+    <tr>
+      <td>property</td>
+      <td>节点上的名/值对</td>
+      <td><code>foo = &lt;3&gt;;</code></td>
+    </tr>
+    <tr>
+      <td>unit address</td>
+      <td>节点名 <code>@</code> 后的地址速记</td>
+      <td><code>i2c@40003000</code></td>
+    </tr>
+    <tr>
+      <td>phandle</td>
+      <td>指向另一节点的句柄，写作 <code>&amp;label</code></td>
+      <td><code>gpios = &lt;&amp;gpioa 5 ...&gt;;</code></td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>关键属性</h2>
+<table>
+  <thead>
+    <tr><th>属性</th><th>作用</th><th>读板时怎么用</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>compatible</code></td>
+      <td>硬件种类；匹配 binding 与驱动</td>
+      <td>先看它，再查该用哪套属性</td>
+    </tr>
+    <tr>
+      <td><code>status</code></td>
+      <td><code>"okay"</code>/省略=启用；<code>"disabled"</code>=关</td>
+      <td>外设没起来先查合并后是否 okay</td>
+    </tr>
+    <tr>
+      <td><code>reg</code></td>
+      <td>寻址：寄存器块 / I2C 址 / SPI CS 等</td>
+      <td>与 <code>@unit-address</code> 对照理解</td>
+    </tr>
+    <tr>
+      <td><code>interrupts</code></td>
+      <td>中断说明</td>
+      <td>驱动初始化会用到；先认存在即可</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="warn"><strong>status 细则</strong>：父节点 disabled <strong>不会</strong>自动禁用子节点；子节点要关须自己写 disabled。物理设备节点必须启用，才会有对应的 <code>struct device</code>。</div>
+
+<h2>引用节点的四种方式</h2>
+<table>
+  <thead>
+    <tr><th>方式</th><th>写法</th><th>典型用途</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>全路径</td><td><code>/soc/serial@...</code></td><td>精确定位（较少手写）</td></tr>
+    <tr><td>node label</td><td><code>&amp;usart1</code></td><td>板级/overlay 启用与改属性</td></tr>
+    <tr><td>/aliases</td><td><code>led0 = &amp;green_led;</code></td><td>sample / 应用抽象硬件</td></tr>
+    <tr><td>/chosen</td><td><code>zephyr,console = &amp;usart1;</code></td><td>控制台等系统级选定</td></tr>
+  </tbody>
+</table>
+
+<h2>启用 SoC 外设的惯用句</h2>
+<pre><code>&amp;usart1 {
+    status = "okay";
+    /* pinctrl、波特率等按板再写 */
+};</code></pre>
+
+<div class="note"><strong>勿混淆</strong>：node label（<code>usart1:</code>）≠ 属性 <code>label = "..."</code>（后者官方不鼓励用于新 binding）。</div>
+
+<footer>
+  <p>Devicetree 教学工作区 · <a href="../lessons/0002-节点compatible与status.html">第 2 课</a> · <a href="01-dts与kconfig分工.html">参考 01</a></p>
+</footer>
+
+</body>
+</html>

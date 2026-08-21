@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>参考 01 · Input 事件流地图</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Reference · 参考文档</p>
+  <h1>Input 事件流地图</h1>
+  <p class="sub">一张图记住：硬件电平如何变成应用里的一次回调。</p>
+  <p class="meta">配套：<a href="../lessons/0001-事件从硬件走到应用.html">第 1 课</a> · 来源：<a href="https://docs.zephyrproject.org/latest/services/input/index.html">Input</a>、<a href="https://docs.zephyrproject.org/latest/build/dts/api/bindings/input/gpio-keys.html">gpio-keys</a></p>
+</header>
+
+<h2>一句话本质</h2>
+<blockquote>
+  Input 子系统是一条<strong>事件总线</strong>：驱动用 <code>input_report*</code> 往上抛事件；应用用 <code>INPUT_CALLBACK_DEFINE</code> 订阅。按键应用不必自己挂 GPIO 中断。
+</blockquote>
+
+<h2>GPIO 按键完整通路</h2>
+<div class="pipeline">
+  <div class="pipe-stage">
+    <div class="st">① 硬件</div>
+    <div class="io">按键 ↔ GPIO 引脚</div>
+    <div class="tool">电平变化</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">② DT</div>
+    <div class="io">gpio-keys + 子节点</div>
+    <div class="tool">gpios / zephyr,code</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">③ 驱动</div>
+    <div class="io">input_gpio_keys.c</div>
+    <div class="tool">消抖 → report</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">④ 子系统</div>
+    <div class="io">input_event</div>
+    <div class="tool">同步或队列线程</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">⑤ 应用</div>
+    <div class="io">INPUT_CALLBACK_DEFINE</div>
+    <div class="tool">打日志 / 状态机</div>
+  </div>
+</div>
+
+<h2>struct input_event 字段</h2>
+<table>
+  <thead>
+    <tr><th>字段</th><th>含义</th><th>按键场景常见值</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>dev</code></td><td>产生事件的设备，可为 <code>NULL</code></td><td><code>gpio-keys</code> 实例设备指针</td></tr>
+    <tr><td><code>type</code></td><td>事件类型（见 <code>INPUT_EV_*</code>）</td><td><code>INPUT_EV_KEY</code></td></tr>
+    <tr><td><code>code</code></td><td>具体哪一键 / 哪一轴</td><td>DT 里写的 <code>zephyr,code</code>（如 <code>INPUT_KEY_0</code>）</td></tr>
+    <tr><td><code>value</code></td><td>数值；按键被压成 0/1</td><td>按下 1，松开 0（经 <code>input_report_key</code>）</td></tr>
+    <tr><td><code>sync</code></td><td>同步位：本批相关事件是否报齐（稳定点）</td><td>按键几乎总是 1；多轴先 0 后 1。详见 <a href="04-sync标志速查.html">参考 04</a>。勿与 <code>INPUT_MODE_SYNCHRONOUS</code> 混淆</td></tr>
+  </tbody>
+</table>
+
+<h2>可选中间层：长按 / 双击伪设备</h2>
+<pre><code>gpio-keys → zephyr,input-longpress / input-double-tap → 应用回调
+<span class="cmt">/* 伪设备听原始 KEY，再报 short/long/double 新 code；见参考 05 */</span></code></pre>
+<p>速查：<a href="05-长按与双击速查.html">参考 05 · 长按与双击</a> · 课程：<a href="../lessons/0004-sync与长按双击.html">第 4 课</a>。</p>
+
+<h2>多源汇入 + 设备过滤 + 输出联动</h2>
+<pre><code>gpio-keys ──┐
+touch 前端 ─┴─ input_report_key(dev, …) ─► 总线
+                              │
+              INPUT_CALLBACK_DEFINE(特定 dev)  → 只收该源
+              INPUT_CALLBACK_DEFINE(NULL)      → 全收（调试易「原始+映射」双触发）
+                              │
+                              ▼
+                    led_on_dt / buzzer_beep   <span class="cmt">/* 输出正交，见参考 06 */</span></code></pre>
+<p>速查：<a href="06-设备过滤与输出联动速查.html">参考 06</a> · 课程：<a href="../lessons/0005-联动输出与设备过滤.html">第 5 课</a>。</p>
+
+<h2>DT vs Kconfig（Input 语境）</h2>
+<table>
+  <thead>
+    <tr><th>你想做的事</th><th>优先动</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>声明哪根 GPIO、哪一键码、消抖毫秒</td><td>Devicetree（<code>gpio-keys</code>）</td></tr>
+    <tr><td>把 Input 子系统与驱动编进固件</td><td>Kconfig（<code>CONFIG_INPUT=y</code> 等）</td></tr>
+    <tr><td>回调在驱动上下文同步执行，还是进 input 线程队列</td><td>Kconfig（<code>INPUT_MODE_SYNCHRONOUS</code> / <code>INPUT_MODE_THREAD</code>）</td></tr>
+    <tr><td>自动把所有事件打到 log</td><td>Kconfig（<code>CONFIG_INPUT_EVENT_DUMP=y</code>）</td></tr>
+  </tbody>
+</table>
+
+<h2>应用侧最小订阅</h2>
+<pre><code>#include &lt;zephyr/input/input.h&gt;
+
+static void on_input(struct input_event *evt, void *user_data)
+{
+    <span class="cmt">/* 过滤、打日志、推状态机…… */</span>
+}
+
+INPUT_CALLBACK_DEFINE(NULL, on_input, NULL);  <span class="cmt">/* NULL = 订阅全部设备 */</span>
+<span class="cmt">/* 或 DEVICE_DT_GET(DT_NODELABEL(longpress0)) 只听伪设备 —— 参考 06 */</span></code></pre>
+
+<footer>
+  <p>Input 教学工作区 · <a href="../MISSION.md">MISSION</a> · <a href="../RESOURCES.md">RESOURCES</a> · <a href="../lessons/0001-事件从硬件走到应用.html">第 1 课</a> · <a href="04-sync标志速查.html">参考 04</a> · <a href="05-长按与双击速查.html">参考 05</a> · <a href="06-设备过滤与输出联动速查.html">参考 06</a></p>
+</footer>
+
+</body>
+</html>

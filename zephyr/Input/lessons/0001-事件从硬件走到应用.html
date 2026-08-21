@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 1 课 · 事件从硬件走到应用</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0001 · Input 教学工作区</p>
+  <h1>事件从硬件走到应用</h1>
+  <p class="sub">先建立整条通路的心理模型：GPIO 电平变化如何变成一次 <code>input_event</code>，再落到你的回调里打日志。原理与官方示例同步走一遍。</p>
+  <p class="meta">预计 40–50 分钟 · 需打开本机 Zephyr 树 · 已同步 <a href="../reference/01-事件流地图.html">事件流地图</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：学完你能用自己的话画出 GPIO 按键事件流五段；能指出应用侧注册回调的宏名与 <code>struct input_event</code> 五个字段；能发现你的板级 dts 目前还缺 <code>gpio-keys</code>（这正好是下一课要补的）。</div>
+
+<h2>1 · 从你的目标开始</h2>
+<p>你的使命很清楚：板子上有 GPIO 按键（以后还有触摸），要<strong>深入理解事件怎么从硬件走到应用</strong>，最终用 DT 描述按键、在应用里收到事件并打日志。</p>
+<p>若不用 Input 子系统，很多人会在应用里：配置 GPIO → 挂中断 → 自己写消抖 → 自己定义「按下/松开」消息。这能跑，但每换一种输入源（触摸、编码器、矩阵键盘）就要重造一轮管道。</p>
+<p>Zephyr 的做法（官方原话，见 <a href="https://docs.zephyrproject.org/latest/services/input/index.html">Input</a>）：提供一套 API，把输入设备上的<strong>事件派发给应用</strong>。驱动负责「感知并上报」，应用负责「订阅并处理」——中间共用同一种事件形状。</p>
+
+<blockquote>
+  <strong>Input = 输入事件总线</strong>：多种硬件 → 统一的 <code>input_event</code> → 一个或多个应用回调。触摸以后也走这条总线，只是「驱动怎么感知」不同。
+</blockquote>
+
+<h2>2 · 整条通路（先记地图）</h2>
+<p>以本阶段焦点 <strong>GPIO 按键</strong> 为例，通路是：</p>
+
+<div class="pipeline">
+  <div class="pipe-stage">
+    <div class="st">① 硬件</div>
+    <div class="io">按键 ↔ GPIO</div>
+    <div class="tool">电平跳变</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">② Devicetree</div>
+    <div class="io">compatible = "gpio-keys"</div>
+    <div class="tool">gpios + zephyr,code</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">③ 驱动</div>
+    <div class="io">input_gpio_keys.c</div>
+    <div class="tool">中断/轮询 + 消抖</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">④ Input 子系统</div>
+    <div class="io">input_report_key()</div>
+    <div class="tool">同步或队列线程</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">⑤ 应用</div>
+    <div class="io">INPUT_CALLBACK_DEFINE</div>
+    <div class="tool">printk / LOG</div>
+  </div>
+</div>
+
+<p>你已学过 Devicetree：② 对你不陌生——和 <code>gpio-leds</code> 描述 LED 是同一类「用 DT 说明书驱动硬件」的模式。差别是：LED 驱动往外<strong>输出</strong>；<code>gpio-keys</code> 驱动把输入变成<strong>事件</strong>往上抛。</p>
+<p>速查版地图：<a href="../reference/01-事件流地图.html">参考 01 · 事件流地图</a>。</p>
+
+<div class="note"><strong>和 Kconfig 的分工（对照你已有模型）</strong>：DT 说「哪根脚、哪个键码、消抖多少毫秒」；<code>CONFIG_INPUT=y</code> 说「要把 Input 子系统和相关驱动编进固件」。只开 Kconfig 不开 DT → 没有按键设备；只写 DT 不开 <code>CONFIG_INPUT</code> → 驱动/子系统可能根本不在镜像里。</div>
+
+<h2>3 · 事件长什么样：struct input_event</h2>
+<p>子系统围绕 <code>input_event</code> 构建（见 <a href="https://docs.zephyrproject.org/latest/doxygen/html/group__input__interface.html">API</a> 与本机头文件 <code>include/zephyr/input/input.h</code>）。一次事件表示<strong>某一个实体</strong>的状态变化——例如一颗键，或一根轴上的一次位移。</p>
+
+<pre><code>struct input_event {
+    const struct device *dev;  <span class="cmt">/* 谁产生的；可为 NULL */</span>
+    uint8_t sync;              <span class="cmt">/* 同步位：稳定/一批结束 */</span>
+    uint8_t type;              <span class="cmt">/* INPUT_EV_KEY 等 */</span>
+    uint16_t code;             <span class="cmt">/* INPUT_KEY_0 等 */</span>
+    int32_t value;             <span class="cmt">/* 按键：0 或 1 */</span>
+};</code></pre>
+
+<table>
+  <thead>
+    <tr><th>字段</th><th>按键场景怎么读</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>type</code></td>
+      <td>按键用 <code>INPUT_EV_KEY</code>。驱动侧常用 <code>input_report_key()</code>，它会固定写成 KEY 类型，并把 <code>value</code> 压成 0/1。</td>
+    </tr>
+    <tr>
+      <td><code>code</code></td>
+      <td>「哪一颗键」。来自 DT 子节点的 <code>zephyr,code</code>（如 <code>INPUT_KEY_0</code>）。回调里看到的数字，就是你在说明书里写的那个码。</td>
+    </tr>
+    <tr>
+      <td><code>value</code></td>
+      <td>按下为 1、松开为 0（经 <code>input_report_key</code> 规范化）。</td>
+    </tr>
+    <tr>
+      <td><code>sync</code></td>
+      <td>表示设备达到一个稳定点（本批是否报齐）。多轴先 0 后 1；单键几乎总是 1。勿与 <code>INPUT_MODE_SYNCHRONOUS</code> 混淆。深讲见 <a href="0004-sync与长按双击.html">第 4 课</a> / <a href="../reference/04-sync标志速查.html">参考 04</a>。</td>
+    </tr>
+    <tr>
+      <td><code>dev</code></td>
+      <td>用于「只听某一个输入设备」。注册回调时若传入设备指针，子系统只把该设备的事件交给你；传 <code>NULL</code> 则听全部。</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="warn"><strong>新手易混</strong>：应用<strong>不</strong>需要自己调用 <code>input_report_key</code>。那是驱动侧 API。应用侧只要注册回调，等事件送上门。</div>
+
+<h2>4 · 驱动怎么上报、应用怎么订阅</h2>
+
+<div class="compare">
+  <div class="card">
+    <h4>驱动侧（上报）</h4>
+    <p><code>input_report()</code> / <code>input_report_key()</code> …</p>
+    <p>例如 <code>gpio-keys</code> 消抖完成后调用 <code>input_report_key</code></p>
+    <p>带上 device、code、value、sync</p>
+  </div>
+  <div class="card alt">
+    <h4>应用侧（订阅）</h4>
+    <p><code>INPUT_CALLBACK_DEFINE(dev, cb, user_data)</code></p>
+    <p><code>dev == NULL</code> → 收系统里所有事件</p>
+    <p>更复杂过滤写在回调函数里</p>
+  </div>
+</div>
+
+<p>官方说明：子系统可按 <code>CONFIG_INPUT_MODE</code> 工作——</p>
+<ul>
+  <li><strong>线程模式</strong>（默认常见）：事件入队，在公共 <code>input</code> 线程里调回调；</li>
+  <li><strong>同步模式</strong>：在驱动上报的上下文里直接调回调——脚印小，或你只想把事件桥进自己已有的事件系统。</li>
+</ul>
+<p>第一阶段记一句就够：<strong>回调可能跑在 input 线程或驱动上下文里</strong>，里面别做又重又阻塞的事；打日志、置标志、丢消息队列给自己的线程，都更稳妥。</p>
+
+<h2>5 · 实操 A：对照官方 Button 示例（本机文件）</h2>
+<p>打开本机文件（你的树已在）：</p>
+<p><code>D:\Zephyr\zephyrproject\zephyr\samples\basic\button\src\main.c</code></p>
+<p>核心骨架（与官方文档 <a href="https://docs.zephyrproject.org/latest/samples/basic/button/README.html">Button</a> 一致）：</p>
+
+<pre><code>static void button_input_cb(struct input_event *evt, void *user_data)
+{
+    if (evt-&gt;sync == 0) {
+        return;
+    }
+
+    printk("Button %d %s at %" PRIu32 "\n",
+           evt-&gt;code,
+           evt-&gt;value ? "pressed" : "released",
+           k_cycle_get_32());
+    <span class="cmt">/* …可选：跟着亮灭 LED… */</span>
+}
+
+INPUT_CALLBACK_DEFINE(NULL, button_input_cb, NULL);
+
+int main(void)
+{
+    printk("Press the button\n");
+    k_sleep(K_FOREVER);
+    return 0;
+}</code></pre>
+
+<p>请你<strong>自己对照源文件</strong>，确认三件事：</p>
+<ol>
+  <li>头文件是 <code>&lt;zephyr/input/input.h&gt;</code>，不是去 include GPIO 驱动头来读按键。</li>
+  <li><code>INPUT_CALLBACK_DEFINE(NULL, …)</code>：订阅<strong>全部</strong>输入设备的事件。</li>
+  <li><code>main</code> 几乎空——按键逻辑全在回调。硬件细节在板级 DT 的 <code>gpio-keys</code> 里，不在这个 C 文件里。</li>
+</ol>
+
+<div class="tip"><strong>官方对板的要求</strong>（Button README）：板必须有一个能产生 KEY 事件的设备节点，典型就是接到 GPIO 的按键，写在 <code>gpio-keys</code> 节点下。很多板把用户键做成 alias <code>sw0</code>。</div>
+
+<h2>6 · 实操 B：看一眼 Input dump 探针</h2>
+<p>另一个官方样本：<a href="https://docs.zephyrproject.org/latest/samples/subsys/input/input_dump/README.html">Input dump</a>。它的 <code>main.c</code> 几乎只打印一句 “started”，真正干活的是 Kconfig：</p>
+
+<pre><code>CONFIG_INPUT=y
+CONFIG_INPUT_EVENT_DUMP=y</code></pre>
+
+<p>打开 <code>CONFIG_INPUT_EVENT_DUMP</code> 后，子系统内部会注册一个回调，用 log 打印每个事件的 <code>dev</code> / <code>sync</code> / <code>type</code> / <code>code</code> / <code>value</code>（实现见 <code>subsys/input/input_utils.c</code>）。这是验证「硬件 → 子系统」是否通的最快探针——等你板子有了 <code>gpio-keys</code>，可以先跑 dump，再写自己的回调。</p>
+
+<h2>7 · 实操 C：检查你的板级 dts（发现缺口）</h2>
+<p>打开你的自定义板：</p>
+<p><code>D:\Zephyr\myapps\boards\my\my_stm32f407zg\my_stm32f407zg.dts</code></p>
+<p>你会看到 <code>leds</code> + <code>gpio-leds</code>，以及 <code>led0</code>/<code>led1</code> aliases——但<strong>没有</strong> <code>compatible = "gpio-keys"</code> 的节点，也没有 <code>sw0</code> 一类按键 alias。</p>
+<p>对照官方 binding 示例（<a href="https://docs.zephyrproject.org/latest/build/dts/api/bindings/input/gpio-keys.html">gpio-keys</a>）长这样：</p>
+
+<pre><code>#include &lt;zephyr/dt-bindings/input/input-event-codes.h&gt;
+
+/ {
+    buttons {
+        compatible = "gpio-keys";
+        button_0 {
+            gpios = &lt;&amp;gpio0 13 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)&gt;;
+            zephyr,code = &lt;INPUT_KEY_0&gt;;
+        };
+    };
+};</code></pre>
+
+<p>或看一块官方 STM32 板怎么写（本机可读）：</p>
+<p><code>D:\Zephyr\zephyrproject\zephyr\boards\st\b_g474e_dpow1\b_g474e_dpow1.dts</code> 里的 <code>gpio_keys</code> 节点——每个子节点都有 <code>gpios</code> + <code>zephyr,code</code>。</p>
+
+<div class="warn"><strong>本课不要求你改板文件</strong>。先确认缺口：没有 DT 按键节点，Button / Input dump 在你这块板上不会有事件可打。下一课我们一起按原理图把 <code>gpio-keys</code> 写进板级（或 overlay）。</div>
+
+<p>请你现在做两步（动手，不改文件也行）：</p>
+<ol>
+  <li>在你的 <code>my_stm32f407zg.dts</code> 里用搜索确认：没有 <code>gpio-keys</code>。</li>
+  <li>打开 binding 页或上面示例，圈出三个关键词：<code>compatible</code>、<code>gpios</code>、<code>zephyr,code</code>——这是「说明书」三件套。</li>
+</ol>
+
+<h2>8 · 触摸按键在地图上的位置（只点一句）</h2>
+<p>触摸按键<strong>不</strong>走「GPIO 电平 → gpio-keys」这一段感知路径，但一旦驱动调用 <code>input_report_key</code>（或同类 report），应用侧仍然是同一个 <code>INPUT_CALLBACK_DEFINE</code>。所以本课程先把 GPIO 这条路径打透——你练的是整条总线的「后半段 + 契约」；触摸只是换「前半段驱动」。</p>
+
+<h2>9 · 本课主读物（Primary source）</h2>
+<p>请通读官方总览（约 15 分钟）：</p>
+<p><a href="https://docs.zephyrproject.org/latest/services/input/index.html"><strong>Zephyr Docs · Input</strong></a></p>
+<p>读的时候带着三个问题：</p>
+<ol>
+  <li>应用注册回调用哪个宏？设备过滤怎么做？</li>
+  <li><code>gpio-keys</code> 在通用驱动列表里扮演什么角色？</li>
+  <li>同步模式与线程模式，回调分别在什么上下文执行？</li>
+</ol>
+<p>读完后，合上文档，凭记忆默画一遍五段通路（①→⑤）。画不出来的那一段，就是你存储强度还不够的地方——再打开 <a href="../reference/01-事件流地图.html">事件流地图</a> 对一下。</p>
+
+<h2>10 · 小测验（提取练习）</h2>
+<div class="quiz">
+  <div class="question" data-correct="1">
+    <p class="qnum">QUESTION 1 / 4</p>
+    <p class="qtext">应用想接收按键事件并打日志，应主要使用哪一侧 API？</p>
+    <div class="choices">
+      <button class="choice">调用 input_report_key 主动上报</button>
+      <button class="choice">用 INPUT_CALLBACK_DEFINE 订阅</button>
+      <button class="choice">在 main 里循环 gpio_pin_get</button>
+    </div>
+    <p class="feedback">对：应用侧订阅回调；input_report_key 是驱动上报用的。官方 Button 示例即此模式。</p>
+  </div>
+
+  <div class="question" data-correct="2">
+    <p class="qnum">QUESTION 2 / 4</p>
+    <p class="qtext">DT 里 zephyr,code 与回调里 evt-&gt;code 是什么关系？</p>
+    <div class="choices">
+      <button class="choice">毫无关系，code 由 Kconfig 生成</button>
+      <button class="choice">code 是 GPIO 引脚编号本身</button>
+      <button class="choice">同一键码：DT 声明，事件里带回</button>
+    </div>
+    <p class="feedback">对：gpio-keys 把子节点的 zephyr,code 填进上报；回调看到的就是这份契约。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">QUESTION 3 / 4</p>
+    <p class="qtext">INPUT_CALLBACK_DEFINE 的第一个参数传 NULL 表示什么？</p>
+    <div class="choices">
+      <button class="choice">接收系统中全部输入事件</button>
+      <button class="choice">禁用回调永不触发事件</button>
+      <button class="choice">只接收没有设备指针的事件</button>
+    </div>
+    <p class="feedback">对：官方写明 device 为 NULL 时回调会收到系统中每一个事件；指定 device 才做设备过滤。</p>
+  </div>
+
+  <div class="question" data-correct="1">
+    <p class="qnum">QUESTION 4 / 4</p>
+    <p class="qtext">你的 my_stm32f407zg.dts 当前缺什么，导致 Button 示例不会有按键事件？</p>
+    <div class="choices">
+      <button class="choice">缺少 chosen 里的 console 节点</button>
+      <button class="choice">缺少 gpio-keys 按键节点描述</button>
+      <button class="choice">缺少 gpio-leds 的 LED 节点</button>
+    </div>
+    <p class="feedback">对：板上已有 LED 的 gpio-leds，但没有 gpio-keys；没有能产生 KEY 事件的 DT 节点，子系统无事件可派发。</p>
+  </div>
+
+  <button class="reset" type="button">重做本课测验</button>
+</div>
+
+<h2>11 · 下一课</h2>
+<p>下一课已就绪（已按你的真实引脚）：<a href="0002-用DT描述四颗按键.html">第 2 课 · 用 DT 描述四颗按键</a>。有疑问随时问我——我是你的老师，卡在哪一段通路就问哪一段。</p>
+
+<footer>
+  <p>Input 教学工作区 · <a href="../MISSION.md">MISSION</a> · <a href="../RESOURCES.md">RESOURCES</a> · <a href="../reference/01-事件流地图.html">参考 01</a> · <a href="0002-用DT描述四颗按键.html">第 2 课</a></p>
+</footer>
+
+</body>
+</html>

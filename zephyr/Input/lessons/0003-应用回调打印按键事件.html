@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 3 课 · 应用回调打印按键事件</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0003 · Input 教学工作区</p>
+  <h1>应用回调打印按键事件</h1>
+  <p class="sub">板级 <code>gpio-keys</code> 已就绪。本课打通后半段：打开 <code>CONFIG_INPUT</code>，用 <code>INPUT_CALLBACK_DEFINE</code> 收到四键事件并打日志——使命里「应用收到事件打印」这一条落地。</p>
+  <p class="meta">预计 45–60 分钟 · 改 <code>my_hello_app</code> · 已同步 <a href="../reference/03-应用回调与Kconfig速查.html">回调速查</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：烧录后按 key0–key3，串口能看到 <code>pressed</code> / <code>released</code> 与对应 <code>code</code>。这就是「硬件 → DT → 驱动 → 子系统 → 你的回调」整条闭环。</div>
+
+<h2>1 · 你现在卡在哪一段</h2>
+<p>前两课已经完成：</p>
+<ul>
+  <li>①–③：物理键 → DT <code>gpio-keys</code> → <code>input_gpio_keys</code> 驱动（消抖后 <code>input_report_key</code>）</li>
+  <li>合并树里已能看到你的四键（本机 <code>build/zephyr/zephyr.dts</code> 中的 <code>/gpio_keys</code>）</li>
+</ul>
+<p>还缺 ⑤：应用<strong>订阅</strong>并处理。官方原话（<a href="https://docs.zephyrproject.org/latest/services/input/index.html">Input</a>）：用 <code>INPUT_CALLBACK_DEFINE</code> 注册回调；指定设备则只收该设备，传 <code>NULL</code> 则收系统全部事件。</p>
+
+<div class="pipeline">
+  <div class="pipe-stage">
+    <div class="st">①–② DT</div>
+    <div class="io">四键已写好</div>
+    <div class="tool">✓ 第 2 课</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">③–④ 驱动/子系统</div>
+    <div class="io">CONFIG_INPUT</div>
+    <div class="tool">本课打开</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">⑤ 应用</div>
+    <div class="io">INPUT_CALLBACK_DEFINE</div>
+    <div class="tool">printk 日志</div>
+  </div>
+</div>
+
+<h2>2 · 原理：Kconfig 开子系统，DT 描述硬件</h2>
+<p>对照你已有的心理模型：</p>
+<div class="compare">
+  <div class="card">
+    <h4>Devicetree（已做）</h4>
+    <p>哪根脚、高低有效、zephyr,code</p>
+    <p>父节点 compatible = "gpio-keys"</p>
+  </div>
+  <div class="card alt">
+    <h4>Kconfig（本课）</h4>
+    <p>CONFIG_INPUT=y → 编入子系统</p>
+    <p>有 gpio-keys 节点时，INPUT_GPIO_KEYS 默认 y</p>
+  </div>
+</div>
+<p>驱动侧：<code>INPUT_GPIO_KEYS</code> 依赖 <code>DT_HAS_GPIO_KEYS_ENABLED</code>，且 <code>default y</code>、<code>select GPIO</code>（见 <code>drivers/input/Kconfig.gpio_keys</code>）。因此应用 <code>prj.conf</code> 里通常写一句即可：</p>
+<pre><code>CONFIG_INPUT=y</code></pre>
+<p>你的 <code>my_hello_app/prj.conf</code> 里已经有这行——保留即可。板级 <code>_defconfig</code> 里已有 <code>CONFIG_GPIO=y</code>。</p>
+
+<div class="note"><strong>可选探针</strong>：再加 <code>CONFIG_LOG=y</code> + <code>CONFIG_INPUT_EVENT_DUMP=y</code>，子系统会自动注册一个 dump 回调（见官方 <a href="https://docs.zephyrproject.org/latest/samples/subsys/input/input_dump/README.html">Input dump</a>）。本课优先自己写回调，dump 留给排错。</div>
+
+<h2>3 · 原理：回调长什么样</h2>
+<p>头文件必须是（API：<a href="https://docs.zephyrproject.org/latest/doxygen/html/group__input__interface.html">Input interface</a>）：</p>
+<pre><code>#include &lt;zephyr/input/input.h&gt;</code></pre>
+
+<div class="warn"><strong>你工程里的坑</strong>：当前 <code>main.c</code> 写的是 <code>#include &lt;zephyr/drivers/input.h&gt;</code>。Zephyr 公共 API 在 <code>zephyr/input/input.h</code>，没有 <code>drivers/input.h</code> 这条应用侧路径。本课改代码时请一起改掉，否则编译会失败或行为不符合预期。</div>
+
+<p>回调签名与注册：</p>
+<pre><code>static void on_input(struct input_event *evt, void *user_data)
+{
+    <span class="cmt">/* 使用 evt-&gt;type / code / value / sync / dev */</span>
+}
+
+INPUT_CALLBACK_DEFINE(NULL, on_input, NULL);</code></pre>
+<ul>
+  <li>宏放在<strong>文件作用域</strong>（与函数同级），不是塞进 <code>main</code> 里。</li>
+  <li>第一个参数 <code>NULL</code>：听全部输入设备（你目前只有一组 <code>gpio-keys</code>，这样最简单）。</li>
+  <li>第三个参数：传给回调的 <code>user_data</code>，本课用 <code>NULL</code>。</li>
+</ul>
+
+<p>处理按键时建议过滤：</p>
+<ol>
+  <li><code>evt-&gt;type == INPUT_EV_KEY</code> —— 只要键事件；</li>
+  <li>（可选）<code>evt-&gt;sync != 0</code> —— 与官方 Button 示例一致，跳过未置 sync 的中间态；</li>
+  <li>用 <code>evt-&gt;value</code> 区分 pressed(1) / released(0)。</li>
+</ol>
+
+<p>你板四键的 <code>code</code> 数值（来自 <code>input-event-codes.h</code>）：</p>
+<table>
+  <thead>
+    <tr><th>物理键</th><th>宏</th><th>打印出来的数字</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>key0 PE4</td><td><code>INPUT_KEY_0</code></td><td>11</td></tr>
+    <tr><td>key1 PE3</td><td><code>INPUT_KEY_1</code></td><td>2</td></tr>
+    <tr><td>key2 PE2</td><td><code>INPUT_KEY_2</code></td><td>3</td></tr>
+    <tr><td>key3 PA0</td><td><code>INPUT_KEY_3</code></td><td>4</td></tr>
+  </tbody>
+</table>
+<p>看到 11/2/3/4 不要慌——不是引脚号，是事件码表。若要在日志里更友好，可在回调里 <code>switch (evt-&gt;code)</code> 映射成 <code>"key0"</code> 字符串。</p>
+
+<div class="note"><strong>回调上下文</strong>：默认常见是 <code>INPUT_MODE_THREAD</code>——回调在 input 线程里跑，不要长时间阻塞。本课只 <code>printk</code> 完全够用。以后做蜂鸣器/复杂逻辑，可在回调里置标志或丢消息给自己的工作队列。</div>
+
+<h2>4 · 实操：改 my_hello_app</h2>
+<p>工程路径：<code>D:\Zephyr\myapps\my_hello_app</code></p>
+
+<h3>4.1 确认 prj.conf</h3>
+<pre><code>CONFIG_INPUT=y</code></pre>
+<p>已有则不动。若你还想保留 LED API，确保板/应用侧仍有 LED 相关配置（你之前用 <code>led_on_dt</code> 时一般已开）。本课核心只依赖 Input。</p>
+
+<h3>4.2 重写 main.c（综合示例：四键日志）</h3>
+<p>用下面这份替换或合并进 <code>src/main.c</code>。它只做一件事：订阅按键并打印；<code>main</code> 里休眠等待事件（也可保留你原来的 LED 闪烁，互不冲突）。</p>
+
+<pre><code>#include &lt;zephyr/kernel.h&gt;
+#include &lt;zephyr/sys/printk.h&gt;
+#include &lt;zephyr/input/input.h&gt;
+
+static const char *key_name(uint16_t code)
+{
+    switch (code) {
+    case INPUT_KEY_0: return "key0";
+    case INPUT_KEY_1: return "key1";
+    case INPUT_KEY_2: return "key2";
+    case INPUT_KEY_3: return "key3";
+    default:          return "other";
+    }
+}
+
+static void on_input(struct input_event *evt, void *user_data)
+{
+    ARG_UNUSED(user_data);
+
+    if (evt-&gt;type != INPUT_EV_KEY) {
+        return;
+    }
+    if (evt-&gt;sync == 0) {
+        return;
+    }
+
+    printk("%s code=%u %s (type=%u)\n",
+           key_name(evt-&gt;code),
+           evt-&gt;code,
+           evt-&gt;value ? "pressed" : "released",
+           evt-&gt;type);
+}
+
+INPUT_CALLBACK_DEFINE(NULL, on_input, NULL);
+
+int main(void)
+{
+    printk("Input demo: press key0..key3\n");
+    k_sleep(K_FOREVER);
+    return 0;
+}</code></pre>
+
+<div class="tip"><strong>和官方 Button 样本对齐</strong>：逻辑同源于 <code>samples/basic/button/src/main.c</code>——差别是我们按你的四键码做了名字映射，并显式过滤 <code>INPUT_EV_KEY</code>。</div>
+
+<h3>4.3 构建、烧录、验证</h3>
+<pre><code>west build -b my_stm32f407zg D:\Zephyr\myapps\my_hello_app -p always
+west flash</code></pre>
+<p>（板名/路径按你本机习惯；确保 <code>BOARD_ROOT</code> 仍指向含 <code>boards/</code> 的 <code>myapps</code>。）</p>
+<p>打开串口（USART1，板 dts 里 <code>zephyr,console</code>），应先看到：</p>
+<pre><code>Input demo: press key0..key3</code></pre>
+<p>然后分别按四键，期望类似：</p>
+<pre><code>key0 code=11 pressed (type=1)
+key0 code=11 released (type=1)
+key1 code=2 pressed (type=1)
+...</code></pre>
+
+<h3>4.4 排错决策（短表）</h3>
+<table>
+  <thead>
+    <tr><th>现象</th><th>先查</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>编译找不到 <code>input.h</code> / 宏</td><td>头文件是否为 <code>zephyr/input/input.h</code>；<code>CONFIG_INPUT=y</code></td></tr>
+    <tr><td>能启动但按键无输出</td><td><code>zephyr.dts</code> 是否仍有 <code>gpio_keys</code>；引脚/ACTIVE 是否与硬件一致</td></tr>
+    <tr><td>只有某键相反或失灵</td><td>该键 <code>GPIO_ACTIVE_*</code> / 上下拉；key3 必须是 HIGH</td></tr>
+    <tr><td>想看子系统原始 dump</td><td>临时加 <code>CONFIG_LOG=y</code> + <code>CONFIG_INPUT_EVENT_DUMP=y</code></td></tr>
+  </tbody>
+</table>
+
+<h2>5 · 实操加分（可选）：按键点灯</h2>
+<p>使命本课只需日志。若你想立刻用上已有 LED，可在回调里对 <code>INPUT_KEY_0</code> 调用 <code>led_on_dt</code> / <code>led_off_dt</code>（需保留 <code>LED_DT_SPEC_GET(DT_ALIAS(led0))</code>）。记住：<strong>回调里保持短</strong>；点灯 API 通常可接受，别在里面 <code>k_sleep</code> 很久。</p>
+<p>蜂鸣器 PF8、触摸 PA5 仍不进本课——等 GPIO 四键日志稳定后再扩展。</p>
+
+<h2>6 · 本课主读物（Primary source）</h2>
+<p>请重读官方总览中 Application API 两段，并扫一眼 Button 样本 README：</p>
+<ul>
+  <li><a href="https://docs.zephyrproject.org/latest/services/input/index.html"><strong>Zephyr Docs · Input</strong></a>（Application API + CONFIG_INPUT_MODE）</li>
+  <li><a href="https://docs.zephyrproject.org/latest/samples/basic/button/README.html">Sample · Button</a></li>
+</ul>
+<p>读完合上，凭记忆默写：注册宏的名字、三个参数各表示什么、<code>value</code> 的 0/1 含义。默不出就打开 <a href="../reference/03-应用回调与Kconfig速查.html">参考 03</a>。</p>
+
+<h2>7 · 小测验（提取练习）</h2>
+<div class="quiz">
+  <div class="question" data-correct="1">
+    <p class="qnum">QUESTION 1 / 4</p>
+    <p class="qtext">应用订阅 Input 事件应使用哪个头文件？</p>
+    <div class="choices">
+      <button class="choice">zephyr/drivers/input.h</button>
+      <button class="choice">zephyr/input/input.h</button>
+      <button class="choice">zephyr/drivers/gpio.h</button>
+    </div>
+    <p class="feedback">对：公共 API 在 zephyr/input/input.h；不要用 drivers/input.h。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">QUESTION 2 / 4</p>
+    <p class="qtext">INPUT_CALLBACK_DEFINE 第一个参数传 NULL 表示？</p>
+    <div class="choices">
+      <button class="choice">接收全部输入设备事件</button>
+      <button class="choice">禁用回调永不被调用</button>
+      <button class="choice">只接收 LED 设备事件</button>
+    </div>
+    <p class="feedback">对：官方说明 device 为 NULL 时回调会收到系统中每个事件。</p>
+  </div>
+
+  <div class="question" data-correct="2">
+    <p class="qnum">QUESTION 3 / 4</p>
+    <p class="qtext">按下 key0 时日志里 code 最可能是哪个数？</p>
+    <div class="choices">
+      <button class="choice">数字 0（键序号）</button>
+      <button class="choice">数字 4（PE4 脚）</button>
+      <button class="choice">数字 11（KEY_0）</button>
+    </div>
+    <p class="feedback">对：INPUT_KEY_0 在事件码表里是 11，不是引脚号也不是 0。</p>
+  </div>
+
+  <div class="question" data-correct="1">
+    <p class="qnum">QUESTION 4 / 4</p>
+    <p class="qtext">只有 DT 写了 gpio-keys、应用没开 CONFIG_INPUT，会怎样？</p>
+    <div class="choices">
+      <button class="choice">按键仍会自动进回调</button>
+      <button class="choice">子系统/驱动可能未编入</button>
+      <button class="choice">会强制改写板级 dts</button>
+    </div>
+    <p class="feedback">对：Kconfig 决定软件是否编进镜像；只写 DT 不等于 Input 子系统一定在固件里。</p>
+  </div>
+
+  <button class="reset" type="button">重做本课测验</button>
+</div>
+
+<h2>8 · 下一课</h2>
+<p>下一课已就绪：<a href="0004-sync与长按双击.html">第 4 课 · sync 与长按双击</a>（整合 <code>evt-&gt;sync</code> 含义，以及 DT 伪设备做长按/双击）。其后可选：按键联动 LED/蜂鸣、或触摸汇入同一总线。</p>
+
+<div class="q-callout note"><strong>跟老师互动</strong>：烧录后把串口几行按键日志贴过来（或编译报错全文），我帮你确认四键 code 是否对得上。有疑问随时问——卡在回调、Kconfig 还是某颗键，直接说。</div>
+
+<footer>
+  <p>Input 教学工作区 · <a href="../MISSION.md">MISSION</a> · <a href="../RESOURCES.md">RESOURCES</a> · <a href="../reference/03-应用回调与Kconfig速查.html">参考 03</a> · <a href="0002-用DT描述四颗按键.html">第 2 课</a> · <a href="0004-sync与长按双击.html">第 4 课</a></p>
+</footer>
+
+</body>
+</html>

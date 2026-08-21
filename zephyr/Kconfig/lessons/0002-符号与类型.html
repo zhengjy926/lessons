@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 2 课 · 符号与类型：解剖一个 CONFIG_XXX</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0002 · Kconfig 教学工作区</p>
+  <h1>符号与类型：解剖一个 CONFIG_XXX</h1>
+  <p class="sub">走进流水线第①步"定义者"。学完你能读懂任何一行 Kconfig 定义——类型、提示、默认值、帮助文本各是什么，以及"可见/不可见符号"这对贯穿全课程的关键区别。</p>
+  <p class="meta">预计 20 分钟 · 无需终端 · 上一课：<a href="0001-配置流水线.html">配置流水线</a> · 速查：<a href="../reference/02-符号与类型速查.html">符号与类型速查</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：看到一段 Kconfig 定义，你能立刻说出"这是个 bool 开关、默认 y、依赖 BAR、有帮助文本"；并判断出它能不能被你在 prj.conf 里改。这是你读懂 Zephyr 源码里任何 Kconfig 文件的第一步。</div>
+
+<h2>1 · 从上一课接着走：定义者的内部</h2>
+<p>上节课你明白了：<code>CONFIG_XXX</code> 必须先在某个 Kconfig 文件里<strong>被定义</strong>，你才能在 prj.conf 里给它赋值。那"定义"本身到底长什么样？看一个完整的（示意）定义：</p>
+<pre><code><span class="cmt"># 一个 Kconfig 定义，逐行拆开看</span>
+config MY_LED               <span class="cmt">① 关键字 + 符号名 → 变成 CONFIG_MY_LED</span>
+    bool "Enable my LED"    <span class="cmt">② 类型 bool + 提示文本 "Enable my LED"</span>
+    default y               <span class="cmt">③ 默认值 y（用户没改时生效）</span>
+    depends on GPIO         <span class="cmt">④ 依赖 GPIO（第 3 课细讲）</span>
+    help                    <span class="cmt">⑤ 帮助文本开始</span>
+      Enable the my_led driver.   <span class="cmt">⑥ 帮助内容（缩进比 help 深）</span></code></pre>
+<p>一句话记住骨架：<strong>一个定义 = 类型 + 提示 + 默认 + 依赖 + 帮助</strong>，其中只有<strong>类型是必填</strong>，其余都是可选的。这节课重点讲类型、提示、默认、帮助这四个；依赖留到下一课。</p>
+
+<h2>2 · 四种类型：开关、数字、字符串</h2>
+<p>Kconfig 只有四种类型，非常好记：</p>
+<table>
+  <thead>
+    <tr><th>类型</th><th>取值</th><th>autoconf.h 里变成</th><th>典型用途</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>bool</code></td><td><code>y</code> / <code>n</code></td><td><code>#define CONFIG_MY_LED 1</code>（y 时）</td><td>功能开关，最常见</td></tr>
+    <tr><td><code>int</code></td><td>十进制整数</td><td><code>#define CONFIG_MY_SIZE 128</code></td><td>数值参数（大小、数量、超时）</td></tr>
+    <tr><td><code>hex</code></td><td>十六进制</td><td><code>#define CONFIG_MY_BASE 0x2000</code></td><td>地址、掩码、寄存器相关</td></tr>
+    <tr><td><code>string</code></td><td>任意字符串</td><td><code>#define CONFIG_MY_NAME "led0"</code></td><td>名字、标签、路径</td></tr>
+  </tbody>
+</table>
+<p>在 C 代码里消费它们，方法你早已熟悉（上节课第⑤步）：</p>
+<pre><code>#ifdef CONFIG_MY_LED            <span class="cmt">/* bool：有没有被定义成 1 */</span>
+    uint32_t size = CONFIG_MY_SIZE;   <span class="cmt">/* int：直接当宏用 */</span>
+    const char *n = CONFIG_MY_NAME;   <span class="cmt">/* string：展开成字符串字面量 */</span>
+#endif</code></pre>
+
+<div class="note"><strong>给 C 程序员的一句话</strong>：Kconfig 的 <code>bool</code> 就是你在 <code>.h</code> 里写 <code>#define FOO 1</code> 的开关，<code>int</code>/<code>hex</code>/<code>string</code> 就是带值的宏。区别在于：这些宏由<strong>构建系统统一管理、带依赖关系、带默认值</strong>，而不是散落在各头文件里靠人肉同步。</div>
+
+<h2>3 · 重点：提示 prompt 与"可见/不可见符号"</h2>
+<p>这是本节最重要的一对概念，也是新手最容易踩的坑。判断方法只有一个：<strong>类型后面有没有跟着一个带引号的提示文本</strong>。</p>
+
+<h3>可见符号（有 prompt）—— 面板上的开关</h3>
+<pre><code>config MY_LED
+    bool "Enable my LED"    <span class="cmt">← 有 "..." 提示 → 可见</span></code></pre>
+<ul>
+  <li>在 <code>menuconfig</code> 界面里<strong>显示</strong>为一个可勾选的项（<code>[ ] Enable my LED</code>）。</li>
+  <li>可以<strong>被你</strong>在 prj.conf 里设置：<code>CONFIG_MY_LED=y</code> 有效。</li>
+</ul>
+
+<h3>不可见符号（无 prompt）—— 内部继电器</h3>
+<pre><code>config CPU_HAS_FPU
+    bool                    <span class="cmt">← 后面没有 "..." → 不可见</span>
+    help
+      This symbol is y if the CPU has a hardware FPU.</code></pre>
+<ul>
+  <li>在 <code>menuconfig</code> 里<strong>看不到</strong>。</li>
+  <li>你在 prj.conf 里写 <code>CONFIG_CPU_HAS_FPU=y</code> <strong>无效</strong>——赋值会被忽略。</li>
+  <li>它的值只能靠 <code>default</code> 或被别的符号 <code>select</code> 间接决定（第 4 课讲 select）。</li>
+</ul>
+
+<div class="warn"><strong>新手最常踩的坑</strong>：在 prj.conf 里给一个<strong>不可见符号</strong>写 <code>CONFIG_XXX=y</code>，然后发现"写了但没生效"。这不是你写错了格式，而是<strong>这个符号根本不该由你来设</strong>——它的值由系统里的 <code>default</code>/<code>select</code> 决定。排查时先确认目标符号是不是可见符号（有没有 prompt）。</div>
+
+<p>这个例子来自 Zephyr 官方文档，是个完美的现实对照：<code>CPU_HAS_FPU</code>（不可见，由 SoC 定义处拉起）和 <code>FPU</code>（可见，用户可开可关）。区分它俩，你就抓住了"可见/不可见"的精髓。出处：<a href="https://docs.zephyrproject.org/latest/build/kconfig/setting.html">Setting Kconfig configuration values</a>。</p>
+
+<h2>4 · 默认值 default 与帮助 help</h2>
+<h3>default：用户没改时，符号取什么值</h3>
+<ul>
+  <li><code>bool</code> 的隐式默认是 <code>n</code>；<code>string</code> 隐式默认是空串。所以开关通常不必写 <code>default n</code>。</li>
+  <li><code>int</code> / <code>hex</code> 的默认是<strong>空</strong>（不是 0！）——Zephyr 风格是 <strong>int/hex 必须给 default</strong>，否则可能得到空值。</li>
+  <li>一个符号可以写多个 <code>default</code>，取<strong>第一个满足条件</strong>的。这为第 5 课的 <code>Kconfig.defconfig</code>（板级覆盖默认值）埋下伏笔——先记住这个规则。</li>
+  <li>重要：一旦你在 prj.conf 里<strong>显式赋值</strong>，default 就被忽略。</li>
+</ul>
+<pre><code>config MY_BUFFER_SIZE
+    int "Buffer size"
+    default 128              <span class="cmt"># int：必须给默认值</span>
+
+config MY_STACK_BASE
+    hex "Stack base"
+    default 0x2000           <span class="cmt"># hex：同样必须给默认值</span></code></pre>
+
+<h3>help：给后来者的说明</h3>
+<ul>
+  <li>帮助文本的<strong>结束由缩进决定</strong>：比 <code>help</code> 这一行缩进更深的行都属于帮助内容，遇到缩进变浅就结束。</li>
+  <li>在 <code>menuconfig</code> 里选中一个符号按 <code>?</code> 就能看到帮助——排查"这个选项是干嘛的"很有用。</li>
+</ul>
+
+<h3>两个简写，务必认得</h3>
+<pre><code>config A
+    bool "Foo"               <span class="cmt"># = bool + prompt "Foo"（一次给类型和提示）</span>
+
+config B
+    def_bool GPIO            <span class="cmt"># = bool + default GPIO（一次给类型和默认，多用于不可见符号）</span></code></pre>
+
+<h2>5 · 动手（轻量）：去查一个真实的符号</h2>
+<p>把刚学的用到真实世界。打开官方 <a href="https://docs.zephyrproject.org/latest/kconfig.html">Kconfig 搜索页</a>，搜 <code>CONFIG_GPIO</code>，观察它：</p>
+<ul>
+  <li>它是什么<strong>类型</strong>？（你上一课已经用过它，现在能读懂定义了）</li>
+  <li>它有没有 <strong>prompt</strong>？（可见还是不可见？——这决定了你在 prj.conf 里设它有没有用）</li>
+  <li>它的 <strong>default</strong> 和 <strong>依赖</strong>是什么？</li>
+</ul>
+<p>如果本机有 Zephyr 源码（<code>west update</code> 之后），直接打开 <code>zephyr/drivers/gpio/Kconfig</code> 看真实定义，效果更直观。找不到也不用急，第 5 课会有专门的动手环节。</p>
+
+<h2>6 · 精读推荐（本课的原始资料）</h2>
+<ul>
+  <li><strong>必读</strong>：<a href="https://docs.zephyrproject.org/latest/build/kconfig/tips.html">Zephyr Docs · Kconfig Tips</a> 里的 <strong>"Style recommendations and shorthands"</strong> 一节——本课"简写、冗余默认值、int/hex 必给默认"都出自这里，读原文版。</li>
+  <li><strong>查语法细节</strong>：<a href="https://www.kernel.org/doc/html/latest/kbuild/kconfig-language.html">Linux kconfig-language</a> 的 <strong>"Menu attributes"</strong> 一节——类型、prompt、default 属性的权威定义。</li>
+  <li><strong>对照</strong>：<a href="https://docs.zephyrproject.org/latest/build/kconfig/setting.html">Setting Kconfig values</a> 的 "Visible and invisible symbols" 一节——本课第 3 节的原出处。</li>
+</ul>
+
+<h2>7 · 小测验（凭记忆回答，再点选项看反馈）</h2>
+<div class="quiz">
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q1</p>
+    <p class="qtext">一个符号要能被你在 prj.conf 里设置，它必须？</p>
+    <div class="choices">
+      <button class="choice">A. 有 prompt（是可见符号）</button>
+      <button class="choice">B. 类型必须是 bool</button>
+      <button class="choice">C. 必须有 default 值</button>
+      <button class="choice">D. 定义在 drivers 目录下</button>
+    </div>
+    <p class="feedback">A。有 prompt = 可见符号，才能被配置文件/用户设置。没有 prompt 的不可见符号，你在 prj.conf 里写了也会被忽略。</p>
+  </div>
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q2</p>
+    <p class="qtext">下面三个定义里，哪个是不可见符号？</p>
+    <div class="choices">
+      <button class="choice">A. config A · bool "Enable A"</button>
+      <button class="choice">B. config B · bool（无提示）</button>
+      <button class="choice">C. config C · string "Name C"</button>
+      <button class="choice">D. 三个全都不可见</button>
+    </div>
+    <p class="feedback">B。B 的 bool 后面没有带引号的提示文本，所以不可见。A 和 C 都有 prompt，是可见符号。</p>
+  </div>
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q3</p>
+    <p class="qtext">为什么 Zephyr 强烈建议给 int/hex 符号写 default？</p>
+    <div class="choices">
+      <button class="choice">A. 语法强制要求必须有默认</button>
+      <button class="choice">B. 它们的默认是空值，不写可能得到空</button>
+      <button class="choice">C. 为了在 menuconfig 里显示更美观</button>
+      <button class="choice">D. 不写 default 就无法拥有 prompt</button>
+    </div>
+    <p class="feedback">B。int/hex 的隐式默认是"空"而不是 0，不给 default 可能得到空值。bool 默认 n、string 默认空串，通常不必写。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q4</p>
+    <p class="qtext">简写 <code>bool "Foo"</code> 等价于下面哪种写法？</p>
+    <div class="choices">
+      <button class="choice">A. bool + prompt "Foo"</button>
+      <button class="choice">B. bool + default y</button>
+      <button class="choice">C. def_bool y</button>
+      <button class="choice">D. bool + depends on Foo</button>
+    </div>
+    <p class="feedback">A。<code>bool "Foo"</code> 是"一次给类型和提示"的简写，等价于 bool + prompt "Foo"。</p>
+  </div>
+
+  <button class="reset">重做本测验</button>
+</div>
+
+<h2>8 · 下一步</h2>
+<p>你已经能读懂一个符号的定义了。但定义里那个 <code>depends on</code> 我们还留了悬念——它决定了符号"什么时候可见、什么时候合法"，也是排查"这个选项为什么灰掉了/不见了"的关键。下一课：<strong>依赖与可见性：depends on</strong>。</p>
+
+<div class="note"><strong>有不明白的地方？随时问我</strong>——我是你的老师。哪里没讲透、例子没看懂、想换个角度，都可以说。下一课前的小动作：到 <a href="https://docs.zephyrproject.org/latest/kconfig.html">Kconfig 搜索页</a> 搜一个你 prj.conf 里真正用到的 <code>CONFIG_XXX</code>，看它是不是可见符号。</div>
+
+<footer>Kconfig 教学工作区 · 第 2 课 · 配套参考：<a href="../reference/02-符号与类型速查.html">符号与类型速查</a> · 数据来源：<a href="https://docs.zephyrproject.org/latest/build/kconfig/tips.html">Kconfig Tips</a>、<a href="https://www.kernel.org/doc/html/latest/kbuild/kconfig-language.html">kconfig-language</a></footer>
+
+</body>
+</html>

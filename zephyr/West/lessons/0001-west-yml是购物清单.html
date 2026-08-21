@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 1 课 · west.yml 是购物清单：多仓工作区怎么被锁定</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0001 · West 教学工作区</p>
+  <h1>west.yml 是购物清单：多仓工作区怎么被锁定</h1>
+  <p class="sub">先建立正确的心理模型——west.yml 不是 CMake，也不是模块开关。它只回答一件事：这个工作区里要有哪些 Git 仓库、各自停在哪个 revision。</p>
+  <p class="meta">预计 25 分钟 · 可选终端对照 · 已同步 <a href="../reference/01-west-yml速查.html">west.yml 速查</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：学完你能用自己的话解释 <code>west.yml</code> 每一段在干什么，能指出你本机 <code>D:\Zephyr\zephyrproject</code> 属于哪种拓扑，并能读懂官方 example-application 那份清单为什么只拉三个模块。</div>
+
+<h2>1 · 从你的痛点开始：空着的 west.yml</h2>
+<p>搭 <code>zdyz_f407</code> 时，根目录曾有一份<strong>空的</strong> <code>west.yml</code>。那时卡点很具体：</p>
+<ul>
+  <li>要不要在应用仓里再 <code>west init</code> / <code>west update</code>？</li>
+  <li>会不会再拉一整份 Zephyr（数 GB）？</li>
+  <li>本机已经有 <code>D:\Zephyr\zephyrproject</code>，那应用仓里的清单还要不要写？</li>
+</ul>
+<p>后面你选了<strong>复用已有工作区</strong>，用 <code>BOARD_ROOT</code> / 额外 module 路径挂板卡——这是合理的工程捷径。但若目标是 example-application 那种<strong>可复现、可分享的产品仓</strong>，最终还是要把依赖写进 <code>west.yml</code>。本课就是把这件事讲透。</p>
+
+<h2>2 · West 解决什么问题：一份源码树其实是很多个 Git 仓</h2>
+<p>Zephyr 不是一个巨型单体仓库就能装下全部依赖。内核在 <code>zephyr</code>，STM32 HAL、CMSIS、文件系统等各自是独立 Git 仓库。人手一个个 clone、再对齐版本，极易出错。</p>
+<blockquote>
+  <strong>West 把“多仓协作”收成两条命令：</strong><code>west init</code> 建工作区并放好<strong>清单仓库</strong>；<code>west update</code> 按清单把其余仓库拉齐到指定 revision。
+</blockquote>
+<p>官方 <a href="https://docs.zephyrproject.org/latest/develop/west/basics.html">West Basics</a> 的原话大意：west 在一个共同的 workspace 目录下管理多个 projects（Git 仓库）；manifest 文件（默认名 <code>west.yml</code>）定义这些 projects。</p>
+
+<div class="note"><strong>关键区分</strong>：west 的 <strong>project</strong>（清单里的一个 Git 仓）≠ Zephyr 的 <strong>module</strong>（构建系统可发现的外部项目）。很多 project 会变成 module，但概念上不是一回事——官方 Manifest 文档特意写了这句。</div>
+
+<h2>3 · 核心原理：四件套心理模型</h2>
+<p>这是全课程最重要的一张图：</p>
+
+<div class="pipeline">
+  <div class="pipe-stage">
+    <div class="st">① topdir</div>
+    <div class="io">工作区根目录</div>
+    <div class="tool">含 .west/</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">② manifest 仓</div>
+    <div class="io">放 west.yml 的 Git 仓</div>
+    <div class="tool">west 不改它的内容</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">③ west.yml</div>
+    <div class="io">声明要哪些仓、哪一版</div>
+    <div class="tool">购物清单</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">④ projects</div>
+    <div class="io">west update 拉齐的仓</div>
+    <div class="tool">zephyr / HAL…</div>
+  </div>
+</div>
+
+<ul>
+  <li><strong>topdir</strong>：工作区顶层。west 靠找 <code>.west</code> 目录确定它在哪（从当前目录向上搜）。</li>
+  <li><strong>manifest repository</strong>：工作区里<strong>唯一</strong>的清单仓库。里面有 <code>west.yml</code>。<code>west init</code> 之后，west <strong>不再改</strong>这个仓的内容——升级清单用普通 Git。</li>
+  <li><strong>manifest file</strong>：默认 <code>west.yml</code>。真正的“购物清单”。</li>
+  <li><strong>projects</strong>：清单列出的、由 <code>west update</code> 管理的其它 Git 仓。</li>
+</ul>
+
+<pre><code><span class="cmt"># 官方 Getting Started 后的典型布局（T1）</span>
+zephyrproject/              <span class="cmt"># topdir</span>
+├── .west/config            <span class="cmt"># manifest.path = zephyr</span>
+├── zephyr/                 <span class="cmt"># manifest 仓（含 west.yml）</span>
+│   └── west.yml
+└── modules/…               <span class="cmt"># projects（由清单拉来）</span></code></pre>
+
+<p>你本机的 <code>D:\Zephyr\zephyrproject</code> 就是这种形态：<strong>zephyr 自己当清单主人</strong>。</p>
+
+<h2>4 · west.yml 长什么样：先认五块</h2>
+<p>官方 <a href="https://docs.zephyrproject.org/latest/develop/west/manifest.html">West Manifests</a> 给出的骨架：</p>
+<pre><code>manifest:
+  remotes:      <span class="cmt"># 远程 URL 前缀的短名</span>
+  projects:     <span class="cmt"># 要管理的 Git 仓列表</span>
+  defaults:     <span class="cmt"># 缺省 remote / revision</span>
+  self:         <span class="cmt"># 清单仓库自身（路径、扩展命令等）</span>
+  version: "…"  <span class="cmt"># 清单 schema 版本（建议写上）</span></code></pre>
+
+<table>
+  <thead>
+    <tr><th>字段</th><th>一句话</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>remotes</code></td><td>给 URL 起短名，例如 <code>url-base: https://github.com/zephyrproject-rtos</code></td></tr>
+    <tr><td><code>projects</code></td><td>每个条目：<code>name</code> +（<code>remote</code> 或 <code>url</code>）+ 可选 <code>revision</code>/<code>path</code>/<code>import</code></td></tr>
+    <tr><td><code>defaults</code></td><td>少写重复：默认 remote、默认 revision</td></tr>
+    <tr><td><code>self</code></td><td>清单仓在 topdir 下叫什么路径；可挂 <code>west-commands</code></td></tr>
+    <tr><td><code>import</code></td><td>把<strong>另一个仓里的 west.yml</strong> 再展开进来（常用来导入 Zephyr 的模块清单）</td></tr>
+  </tbody>
+</table>
+
+<p>最小可读项目条目长这样：</p>
+<pre><code>- name: zephyr
+  remote: zephyrproject-rtos
+  revision: v3.7.0          <span class="cmt"># tag / branch / SHA 都行</span>
+  import: true              <span class="cmt"># 再展开 zephyr 自己的 west.yml</span></code></pre>
+
+<div class="warn"><strong>新手误区</strong>：以为写了 <code>west.yml</code> 就等于“编译会自动找到板卡/驱动”。不会。清单只负责<strong>把仓放到磁盘上</strong>；板卡/驱动还要靠 <code>zephyr/module.yml</code>、CMake、Kconfig——那是构建系统的事。</div>
+
+<h2>5 · 两种你会碰到的拓扑：T1 与 T2</h2>
+<p>官方 <a href="https://docs.zephyrproject.org/latest/develop/west/workspaces.html">Workspaces · Topologies</a> 定义了几种合法布局。和你最相关的是两个：</p>
+
+<table>
+  <thead>
+    <tr><th>拓扑</th><th>谁是 manifest 仓</th><th>典型场景</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><strong>T1</strong></td><td><code>zephyr/</code></td><td>官方 Getting Started；你本机 <code>zephyrproject</code></td></tr>
+    <tr><td><strong>T2</strong></td><td>你的应用仓</td><td>example-application；产品工程可复现交付</td></tr>
+  </tbody>
+</table>
+
+<pre><code><span class="cmt"># T2 示意（应用是清单主人）</span>
+west-workspace/                 <span class="cmt"># topdir（.west 在这里）</span>
+├── .west/
+├── my-app/                     <span class="cmt"># manifest 仓：含 west.yml</span>
+│   ├── west.yml
+│   ├── app/
+│   └── boards/
+├── zephyr/                     <span class="cmt"># project：被清单拉来</span>
+└── modules/…                   <span class="cmt"># import 展开的依赖</span></code></pre>
+
+<p>T2 的最小清单（官方文档示例，修订号可换成你锁定的版本）：</p>
+<pre><code>manifest:
+  remotes:
+    - name: zephyrproject-rtos
+      url-base: https://github.com/zephyrproject-rtos
+  projects:
+    - name: zephyr
+      remote: zephyrproject-rtos
+      revision: v3.7.0
+      import: true
+  self:
+    path: application</code></pre>
+
+<p><code>import: true</code> 的含义：west 会读取 <strong>zephyr 仓里</strong>那份 <code>west.yml</code>，把其中的 modules 一并纳入当前工作区。这样你<strong>不必手抄</strong>几十个 HAL 的 revision——它们跟着你锁定的 Zephyr 版本走。</p>
+
+<h2>6 · 可选对照：读懂 example-application 的清单</h2>
+<p>官方产品范本（<a href="https://github.com/zephyrproject-rtos/example-application/blob/main/west.yml">example-application/west.yml</a>）是 T2，并做了体积控制：</p>
+<pre><code>manifest:
+  self:
+    west-commands: scripts/west-commands.yml
+
+  remotes:
+    - name: zephyrproject-rtos
+      url-base: https://github.com/zephyrproject-rtos
+
+  projects:
+    - name: zephyr
+      remote: zephyrproject-rtos
+      revision: main
+      import:
+        name-allowlist:
+          - cmsis_6
+          - hal_nordic
+          - hal_stm32</code></pre>
+
+<p>逐段读：</p>
+<ol>
+  <li><code>self.west-commands</code>：给本仓注册自定义 west 子命令（演示用，不是必需）。</li>
+  <li><code>projects.zephyr</code>：把 Zephyr 主树拉进来。</li>
+  <li><code>import.name-allowlist</code>：从 Zephyr 的清单里<strong>只导入</strong>列出的模块名——ARM CMSIS + 两块板子用到的 HAL。其余依赖不拉，工作区更瘦。</li>
+</ol>
+<p>对你的 F407 工程，思路同构：至少要 <code>cmsis_*</code>（按你锁定的 Zephyr 版本看实际名字）和 <code>hal_stm32</code>；不必为 Nordic 板再拉 <code>hal_nordic</code>。</p>
+
+<div class="tip"><strong>轻量动手（推荐）</strong>：打开本机 <code>D:\Zephyr\zephyrproject\.west\config</code>，看 <code>manifest.path</code> 是不是 <code>zephyr</code>——那就是 T1。再打开 <code>zephyr\west.yml</code> 扫一眼 <code>projects</code> 有多长，你会直观感到 <code>name-allowlist</code> 为什么值钱。</div>
+
+<h2>7 · 两条命令：怎么“使用”清单</h2>
+<table>
+  <thead>
+    <tr><th>命令</th><th>做什么</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>west init …</code></td><td>创建 topdir + <code>.west</code>，克隆<strong>清单仓</strong>（只做一次）</td></tr>
+    <tr><td><code>west update</code></td><td>按当前清单把 projects 克隆/更新到指定 revision</td></tr>
+    <tr><td><code>west list</code></td><td>查看清单解析结果（名字、路径、revision）</td></tr>
+  </tbody>
+</table>
+
+<pre><code><span class="cmt"># 新建 T2 工作区（示意；会拉代码，磁盘要够）</span>
+west init -m https://github.com/you/my-app --mr main my-workspace
+cd my-workspace
+west update
+west list
+
+<span class="cmt"># 已有本地应用仓当清单仓</span>
+cd path\to\my-app
+west init -l .
+west update</code></pre>
+
+<div class="warn"><strong>和你现状对齐</strong>：若继续用 <code>D:\Zephyr\zephyrproject</code> 编 <code>E:\zephyr_projects\zdyz_f407</code>，<strong>不要</strong>在应用目录里再 <code>west init</code>——会造出第二套 topdir / 第二份 Zephyr。空 <code>west.yml</code> 可以先放着；等你准备把产品仓收成可独立 <code>west update</code> 的 T2 时，再按本课字段填满。</div>
+
+<p>决策树记这一句即可：</p>
+<ul>
+  <li><strong>日常本地开发、已有完整 Zephyr</strong> → 复用 T1 工作区（你现在的做法）。</li>
+  <li><strong>要交付/CI/同事一键复现</strong> → 应用仓写 T2 <code>west.yml</code>（example-application 路线）。</li>
+</ul>
+
+<h2>8 · 精读推荐（本课的原始资料）</h2>
+<ul>
+  <li><strong>必读</strong>：<a href="https://docs.zephyrproject.org/latest/develop/west/basics.html">West Basics</a>——topdir / manifest / <code>init</code>+<code>update</code>。本课 §2–§3 就是它的图解。</li>
+  <li><strong>必读（字段字典）</strong>：<a href="https://docs.zephyrproject.org/latest/develop/west/manifest.html">West Manifests</a>——写清单时当手册翻。</li>
+  <li><strong>拓扑</strong>：<a href="https://docs.zephyrproject.org/latest/develop/west/workspaces.html">Workspaces</a> 里 T1/T2 两节——决定“谁当清单主人”。</li>
+  <li><strong>样本</strong>：<a href="https://github.com/zephyrproject-rtos/example-application/blob/main/west.yml">example-application/west.yml</a>。</li>
+</ul>
+
+<h2>9 · 小测验（凭记忆回答，再点选项看反馈）</h2>
+<div class="quiz">
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q1</p>
+    <p class="qtext">west.yml 在工作区里的核心职责是？</p>
+    <div class="choices">
+      <button class="choice">A. 声明板级引脚与时钟树</button>
+      <button class="choice">B. 锁定要拉取的 Git 仓库</button>
+      <button class="choice">C. 生成 autoconf.h 配置头</button>
+      <button class="choice">D. 指定交叉编译器安装路径</button>
+    </div>
+    <p class="feedback">B。清单管多仓与 revision。引脚/时钟是 DTS，autoconf.h 是 Kconfig 流水线，工具链路径是环境/SDK——都不是 west.yml 的职责。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q2</p>
+    <p class="qtext">你本机 zephyrproject 属于哪种拓扑？</p>
+    <div class="choices">
+      <button class="choice">A. T1：zephyr 是清单仓</button>
+      <button class="choice">B. T2：应用仓是清单仓</button>
+      <button class="choice">C. T3：独立空清单仓</button>
+      <button class="choice">D. 非法：topdir 即 Git 根</button>
+    </div>
+    <p class="feedback">A。Getting Started 默认布局：manifest.path 指向 zephyr，zephyr/west.yml 列出 modules。example-application 才是典型 T2。</p>
+  </div>
+
+  <div class="question" data-correct="2">
+    <p class="qnum">Q3</p>
+    <p class="qtext">projects 里写 import: true 表示？</p>
+    <div class="choices">
+      <button class="choice">A. 把该仓标成 Zephyr module</button>
+      <button class="choice">B. 跳过克隆只记录远程地址</button>
+      <button class="choice">C. 展开该仓内的 west.yml</button>
+      <button class="choice">D. 强制使用浅克隆减少体积</button>
+    </div>
+    <p class="feedback">C。import 会再读取被导入仓（常见是 zephyr）里的清单，把其中的 projects 并入当前工作区。浅克隆是 clone-depth 等另一套机制。</p>
+  </div>
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q4</p>
+    <p class="qtext">name-allowlist 在 import 中的作用是？</p>
+    <div class="choices">
+      <button class="choice">A. 限制允许执行的 west 命令</button>
+      <button class="choice">B. 只导入名单中的依赖仓</button>
+      <button class="choice">C. 禁止修改清单仓库内容</button>
+      <button class="choice">D. 指定板卡 YAML 的搜索根</button>
+    </div>
+    <p class="feedback">B。allowlist 过滤“从被导入清单里带哪些 project 进来”，用来控制工作区体积。板卡搜索根是 module.yml / BOARD_ROOT 的事。</p>
+  </div>
+
+  <button class="reset">重做本测验</button>
+</div>
+
+<h2>10 · 下一步</h2>
+<p>你已经有了“购物清单”模型和 T1/T2 坐标。下一课我们会<strong>动手写</strong>一份面向 STM32F407 的最小 T2 <code>west.yml</code>（含 <code>import</code> + <code>name-allowlist</code>），并对照 <code>west list</code> 看解析结果——仍然可以先在纸上/文件里写，不必立刻再克隆一整棵树。</p>
+
+<div class="note"><strong>有不明白的地方？随时问我</strong>——我是你的老师，可以就本课任何一点展开、对照你本机 <code>.west/config</code>、或帮你草拟 <code>zdyz_f407</code> 该不该上 T2。下一课开始前，若方便，把 <code>D:\Zephyr\zephyrproject\.west\config</code> 里 <code>[manifest]</code> 那几行扫一眼即可。</div>
+
+<footer>West 教学工作区 · 第 1 课 · 配套参考：<a href="../reference/01-west-yml速查.html">west.yml 速查</a> · 主来源：<a href="https://docs.zephyrproject.org/latest/develop/west/basics.html">West Basics</a> · <a href="https://docs.zephyrproject.org/latest/develop/west/manifest.html">Manifests</a></footer>
+
+</body>
+</html>

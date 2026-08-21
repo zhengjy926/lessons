@@ -1,0 +1,23 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "default",
+      "displayName": "默认（开扩展功能）",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "APP_VERSION": "2.0.0",
+        "ENABLE_EXTRA": "ON"
+      }
+    },
+    {
+      "name": "min",
+      "displayName": "精简（关扩展功能）",
+      "inherits": "default",
+      "cacheVariables": {
+        "ENABLE_EXTRA": "OFF"
+      }
+    }
+  ]
+}

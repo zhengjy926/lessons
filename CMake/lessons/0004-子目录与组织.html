@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 4 课 · 子目录与组织：让工程有架构</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0004 · CMake 教学工作区</p>
+  <h1>子目录与组织：让工程有架构</h1>
+  <p class="sub">第 3 课我们学会了 target。现在解决"工程变大怎么办"：用 <code>add_subdirectory</code> 把功能拆进子目录，用 <code>function/macro</code> 消灭重复——你的 CMake 工程开始有架构了。</p>
+  <p class="meta">预计 25 分钟 · 需要终端 · C 类比：<a href="../reference/03-用C的眼睛看CMake.html">用 C 的眼睛看 CMake</a> · 术语：<a href="../reference/02-CMake术语表.html">术语表</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：学完你能把一个"全塞在一个 CMakeLists.txt 里"的工程，拆成"根目录负责组装、子目录各自为政"的整洁结构，并用函数消灭重复的 target 配置。</div>
+
+<h2>1 · 原理：为什么要组织</h2>
+<p>想象你把 <code>labs/0003</code> 的代码全塞进一个 CMakeLists.txt：</p>
+<pre><code><span class="cmt"># 全塞一个文件会怎样</span>
+add_library(math_util STATIC src/math_util.c)
+target_include_directories(math_util PUBLIC include)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE math_util)</code></pre>
+<p>才 4 行还行，但真实工程动辄几十个 target、几十个库，全塞一个文件会变成几千行的"咒语堆积"，谁都改不动。<strong>组织的目的</strong>：让每个 CMakeLists.txt 只负责自己那一块（内聚），根目录只负责"组装"。</p>
+
+<p>用 C 的思维看：这就像你绝不会把整个项目写进一个 <code>main.c</code>，而是拆成 <code>.h/.c</code> 模块——<strong>每个模块（子目录）自包含，谁用它谁负责</strong>。CMake 的子目录正是这种模块化。</p>
+
+<h2>2 · add_subdirectory：进入子目录执行</h2>
+<pre><code>add_subdirectory(math_util)   <span class="cmt"># 去 math_util/ 执行它的 CMakeLists.txt</span>
+add_subdirectory(app)         <span class="cmt"># 去 app/ 执行它的 CMakeLists.txt</span></code></pre>
+
+<p>它和第 2 课学的"目录作用域"直接相关，补上关键一点——<strong>变量有作用域，但 target 是全局唯一的</strong>：</p>
+<table>
+  <thead>
+    <tr><th></th><th>变量</th><th>Target</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>跨子目录可见？</td><td>父→子自动，子→父要 PARENT_SCOPE</td><td><strong>全工程唯一</strong>，在哪定义都能被别处引用</td></tr>
+    <tr><td>类比</td><td>局部变量</td><td>全局符号表里的名字</td></tr>
+  </tbody>
+</table>
+
+<div class="note"><strong>关键认知</strong>：正因为 target 全局唯一，<code>add_subdirectory</code> 才是"<strong>注册更多 target 的方式</strong>"——子目录里定义的 <code>math_util</code>、<code>app</code>，根目录和任何其他地方都能直接引用。这和第 2 课"子目录变量传不出来"形成了鲜明对比：<strong>变量要小心传递，target 天生全局</strong>。</div>
+
+<h2>3 · 组织模式：根目录 = 组装者</h2>
+<p>一个推荐的工程布局（<code>labs/0004</code> 就是这个）：</p>
+<pre><code>proj/
+├── CMakeLists.txt          <span class="cmt"># 根：project、全局选项、公共函数、add_subdirectory</span>
+├── libs/…                  <span class="cmt"># 库们，各自管自己</span>
+│   └── math_util/
+│       ├── CMakeLists.txt
+│       ├── include/…       <span class="cmt"># 头文件（PUBLIC 给用的人）</span>
+│       └── src/…           <span class="cmt"># 实现（PRIVATE 自用）</span>
+└── app/                    <span class="cmt"># 应用，只管链接和组装</span>
+    ├── CMakeLists.txt
+    └── main.c</code></pre>
+
+<p>职责划分一句话：<strong>根目录定"规矩"（全局选项、公共函数），子目录定"内容"（自己的 target）</strong>。你以后读大工程，先看根 CMakeLists.txt 就知道全局在做什么，再进各个子目录看细节——这就是架构。</p>
+
+<h2>4 · function / macro：消灭重复</h2>
+<p>第 2 课学过作用域。这里讲它们真正的用途：<strong>复用</strong>。假设你的工程要创建好几个"应用"可执行文件，每个都要加同样的警告选项——用函数包一层：</p>
+<pre><code><span class="cmt"># 根目录定义（定义在 add_subdirectory 之前，子目录都能用）</span>
+function(make_app NAME)
+  add_executable(${NAME} ${ARGN})          <span class="cmt"># ${ARGN} = 除 NAME 外的所有参数（源文件）</span>
+  if(ENABLE_WARNINGS)
+    target_compile_options(${NAME} PRIVATE -Wall -Wextra)
+  endif()
+endfunction()
+
+add_subdirectory(app)</code></pre>
+<pre><code><span class="cmt"># app/CMakeLists.txt —— 一行搞定，自动获得警告选项</span>
+make_app(app main.c)
+target_link_libraries(app PRIVATE math_util)</code></pre>
+
+<div class="warn"><strong>函数 vs 宏（回忆第 2 课 + 参考 03）</strong>：<code>function</code> 有作用域隔离（像 C 函数），<code>macro</code> 是文本替换、无隔离（像 <code>#define</code>）。宏里的 <code>return()</code> 会从调用者那里返回——很吓人。默认<strong>用函数，别用宏</strong>，除非你确知要宏的"就地展开"。</div>
+
+<h2>5 · 动手：运行 labs/0004</h2>
+<p>执行：</p>
+<pre><code>cd f:\note\CMake\labs\0004
+cmake -S . -B build -G Ninja
+cmake --build build
+.\build\app\app.exe</code></pre>
+
+<p>你会看到（默认 <code>ENABLE_WARNINGS=ON</code>）：</p>
+<pre><code>app/main.c:5:9: warning: unused variable 'unused_thing' [-Wunused-variable]   <span class="hl">← 函数自动加的 -Wall 生效了</span>
+1 warning generated.
+org: 42</code></pre>
+
+<p><code>main.c</code> 里那个 <code>unused_thing</code> 是故意留的——用来证明 <code>-Wall</code> 确实从 <code>make_app</code> 函数里传到了 <code>app</code> target。然后做实验：</p>
+<pre><code><span class="cmt"># 关掉警告（第 2 课的 -D 覆盖缓存变量！）</span>
+cmake -S . -B build -DENABLE_WARNINGS=OFF
+cmake --build build      <span class="cmt"># 警告消失</span></code></pre>
+<p>再打开 <code>build/CMakeCache.txt</code>，你能看到 <code>ENABLE_WARNINGS:BOOL=OFF</code>——<code>option()</code> 本质就是一个 BOOL 缓存变量，开关就是这么持久化的。</p>
+
+<div class="note"><strong>option() 的用法与"顺序敏感"</strong>
+<ul>
+  <li><strong>默认值从哪来</strong>：<code>option(名字 说明 默认值)</code> 的<strong>第三个参数就是默认值</strong>。首次配置（缓存为空）时，CMake 把默认值<strong>播种进 CMakeCache.txt</strong>——所以第一次配置后就能看到 <code>ENABLE_WARNINGS:BOOL=ON</code>；之后 <code>if(ENABLE_WARNINGS)</code> 读到的就是缓存里的 ON → 判真。</li>
+  <li><strong>没有这行会怎样</strong>：如果不写 <code>option(...)</code>，变量不存在，<code>if(ENABLE_WARNINGS)</code> 会按参考 03 的真值表判<strong>假</strong>（未设置 = 假）。所以"默认真"不是魔法，完全来自那个显式的 <code>ON</code>。</li>
+  <li><strong>顺序敏感</strong>：<code>option()</code> 必须写在<strong>读取它的 <code>if()</code> 之前</strong>。本课里它在 <code>add_subdirectory</code> 之前，所以子目录才能用；若挪到后面，读取时变量还没进缓存 → 判假。</li>
+  <li><strong>之后想改</strong>：用 <code>-DENABLE_WARNINGS=OFF</code>（命令行覆盖缓存）。注意：缓存里已有值时，<code>option()</code> 的默认值<strong>不会覆盖</strong>已有条目——默认值只在"条目不存在"时生效。</li>
+</ul></div>
+
+<div class="tip"><strong>把三课串起来</strong>：这个实验同时用到了——第 1 课的两阶段（重配=配置期改缓存）、第 2 课的缓存变量与 <code>-D</code>、本课的函数复用与 <code>option</code>。你已经能用"根目录规矩 + 子目录内容 + 缓存开关"搭出一个有架构的小工程了。</div>
+
+<h2>6 · 精读推荐（本课的原始资料）</h2>
+<ul>
+  <li><strong>必读</strong>：官方 <a href="https://cmake.org/cmake/help/latest/guide/tutorial/Getting%20Started%20with%20CMake.html">Tutorial Step 1 · Exercise 4</a>（Subdirectories）—— 与本课完全对应。</li>
+  <li><strong>函数/宏</strong>：<a href="https://cmake.org/cmake/help/latest/command/function.html">function()</a> 与 <a href="https://cmake.org/cmake/help/latest/command/macro.html">macro()</a> 官方参考（含 <code>${ARGN}</code>、<code>${ARGC}</code> 等内置变量）。</li>
+  <li><strong>option</strong>：<a href="https://cmake.org/cmake/help/latest/command/option.html">option()</a>（第 5 课会展开）。</li>
+</ul>
+
+<h2>7 · 小测验（凭记忆回答，再点选项看反馈）</h2>
+<div class="quiz">
+
+  <div class="question" data-correct="2">
+    <p class="qnum">Q1</p>
+    <p class="qtext">关于变量和 target 的作用域，正确的是？</p>
+    <div class="choices">
+      <button class="choice">A. 变量和 target 都是子目录局部的</button>
+      <button class="choice">B. target 和变量一样要靠传递</button>
+      <button class="choice">C. 变量有作用域，target 全局唯一</button>
+      <button class="choice">D. 两者都全局，无区别</button>
+    </div>
+    <p class="feedback">C。变量父→子自动、子→父要 PARENT_SCOPE；而 target 全工程唯一，子目录定义的也能被别处直接引用——所以 add_subdirectory 是"注册更多 target"。</p>
+  </div>
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q2</p>
+    <p class="qtext">根目录定义的函数，子目录能用吗？</p>
+    <div class="choices">
+      <button class="choice">A. 不能，函数也有目录作用域</button>
+      <button class="choice">B. 能，子目录能调用父目录定义的函数</button>
+      <button class="choice">C. 能，但必须 include 进来</button>
+      <button class="choice">D. 只有宏能，函数不能</button>
+    </div>
+    <p class="feedback">B。函数/宏在定义后对其下所有子目录可见（父→子方向，和变量一样）。所以公共函数放在根目录、定义在 add_subdirectory 之前即可全局复用。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q3</p>
+    <p class="qtext">function 和 macro 的关键区别是？</p>
+    <div class="choices">
+      <button class="choice">A. function 有作用域隔离，macro 文本替换无隔离</button>
+      <button class="choice">B. macro 有作用域隔离，function 没有</button>
+      <button class="choice">C. 两者没有任何区别</button>
+      <button class="choice">D. 只有 macro 能传参数</button>
+    </div>
+    <p class="feedback">A。和 C 的"函数 vs #define 宏"一致：function 变量局部化；macro 就地展开、无隔离。默认用 function。</p>
+  </div>
+
+  <div class="question" data-correct="3">
+    <p class="qnum">Q4</p>
+    <p class="qtext">option(ENABLE_WARNINGS "说明" ON) 的本质是？</p>
+    <div class="choices">
+      <button class="choice">A. 一个普通变量，配置结束就消失</button>
+      <button class="choice">B. 一个命令行参数，不能存缓存</button>
+      <button class="choice">C. 一个 target 属性</button>
+      <button class="choice">D. 一个 BOOL 缓存变量，可用 -D 覆盖</button>
+    </div>
+    <p class="feedback">D。option 是 BOOL 缓存变量：默认值写入 CMakeCache.txt，命令行 -DENABLE_WARNINGS=OFF 可覆盖——这就是"配置开关"的机制。</p>
+  </div>
+
+</div>
+
+<div class="q-callout note"><strong>有问题就问</strong>：作用域与 target 全局性的对照、函数复用的模式，都是读大工程的关键，卡住随时问我。下一课 <strong>条件与选项</strong>（<code>if</code>、<code>configure_file</code>、生成器表达式、<code>CMakePresets.json</code>）——工程开始"能配置"了。</div>
+
+<footer>
+  <p>CMake 教学工作区 · <a href="../reference/01-构建系统概念地图.html">概念地图</a> · <a href="../reference/03-用C的眼睛看CMake.html">用 C 的眼睛看 CMake</a> · <a href="../reference/02-CMake术语表.html">术语表</a> · 实验在 <code>labs/0004/</code></p>
+</footer>
+
+</body>
+</html>

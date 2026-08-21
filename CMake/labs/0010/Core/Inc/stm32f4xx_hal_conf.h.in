@@ -1,0 +1,79 @@
+/* stm32f4xx_hal_conf.h —— 由 CMake configure_file 从模板生成，请勿手改
+   模板基于 ST 官方 stm32f4xx_hal_conf_template.h（真实 HAL 的同款结构） */
+#ifndef STM32F4xx_HAL_CONF_H
+#define STM32F4xx_HAL_CONF_H
+
+/* ########################## Module Selection ############################## */
+#define HAL_MODULE_ENABLED
+/* 以下模块开关由 CMake 的 option() 决定（第 10 课核心机制） */
+#cmakedefine HAL_GPIO_MODULE_ENABLED
+#cmakedefine HAL_EXTI_MODULE_ENABLED
+#cmakedefine HAL_CORTEX_MODULE_ENABLED
+#cmakedefine HAL_FLASH_MODULE_ENABLED
+#cmakedefine HAL_PWR_MODULE_ENABLED
+#cmakedefine HAL_RCC_MODULE_ENABLED
+
+/* ########################## HSE/HSI/LSI Values ############################## */
+#if !defined (HSE_VALUE)
+  #define HSE_VALUE              25000000U   /*!< External oscillator in Hz */
+#endif
+#if !defined (HSE_STARTUP_TIMEOUT)
+  #define HSE_STARTUP_TIMEOUT    100U
+#endif
+#if !defined (HSI_VALUE)
+  #define HSI_VALUE              16000000U   /*!< Internal oscillator in Hz */
+#endif
+#if !defined (LSI_VALUE)
+  #define LSI_VALUE              32000U
+#endif
+#if !defined (LSE_VALUE)
+  #define LSE_VALUE              32768U
+#endif
+#if !defined (LSE_STARTUP_TIMEOUT)
+  #define LSE_STARTUP_TIMEOUT    5000U
+#endif
+#if !defined (EXTERNAL_CLOCK_VALUE)
+  #define EXTERNAL_CLOCK_VALUE   12288000U  /*!< External clock in Hz (RTC 用) */
+#endif
+
+/* ########################## System Configuration ############################## */
+#define  VDD_VALUE                    3300U   /*!< VDD in mV */
+#define  TICK_INT_PRIORITY            0x0FU   /*!< tick interrupt priority */
+#define  USE_RTOS                     0U
+#define  PREFETCH_ENABLE              1U
+#define  INSTRUCTION_CACHE_ENABLE     1U
+#define  DATA_CACHE_ENABLE            1U
+
+#define  USE_SPI_CRC                  0U
+
+/* ########################## Assert Selection ############################## */
+#ifdef  USE_FULL_ASSERT
+  #include "stm32_assert.h"
+  #define assert_param(expr) ((expr) ? (void)0U : assert_failed((uint8_t *)__FILE__, __LINE__))
+  void assert_failed(uint8_t *file, uint32_t line);
+#else
+  #define assert_param(expr) ((void)0U)
+#endif /* USE_FULL_ASSERT */
+
+/* ########################## Include selected module headers ########################### */
+/* 真实 HAL 的机制：conf.h 按开关把启用的模块头包含进来 */
+#ifdef HAL_RCC_MODULE_ENABLED
+  #include "stm32f4xx_hal_rcc.h"
+#endif
+#ifdef HAL_GPIO_MODULE_ENABLED
+  #include "stm32f4xx_hal_gpio.h"
+#endif
+#ifdef HAL_EXTI_MODULE_ENABLED
+  #include "stm32f4xx_hal_exti.h"
+#endif
+#ifdef HAL_CORTEX_MODULE_ENABLED
+  #include "stm32f4xx_hal_cortex.h"
+#endif
+#ifdef HAL_FLASH_MODULE_ENABLED
+  #include "stm32f4xx_hal_flash.h"
+#endif
+#ifdef HAL_PWR_MODULE_ENABLED
+  #include "stm32f4xx_hal_pwr.h"
+#endif
+
+#endif /* STM32F4xx_HAL_CONF_H */

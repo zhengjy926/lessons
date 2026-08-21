@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 4 课 · pinctrl 解密：那些引脚标签从哪来、怎么查、怎么换</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0004 · Devicetree 教学工作区</p>
+  <h1>pinctrl 解密：引脚标签从哪来、怎么查、怎么换</h1>
+  <p class="sub">第 3 课留了一个悬念：<code>&amp;usart1_tx_pa9</code> 这个标签是谁定义的？本课追踪它的源头——pinctrl dtsi 文件。掌握后，换引脚就不再是碰运气，而是有条不紊地查、选、改。</p>
+  <p class="meta">预计 25 分钟 · 可对照本机 pinctrl 文件（只读） · 上接 <a href="0003-板级dts引用SoC与USART-LED.html">第 3 课</a> · 速查 <a href="../reference/04-pinctrl查引脚本查法地图.html">参考 04</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：别人写好的 <code>&amp;usart1 { pinctrl-0 = &lt;&amp;usart1_tx_pa9 &amp;usart1_rx_pa10&gt;; }</code> 你不再照抄——你能找到 pinctrl dtsi 里有哪些备选引脚、验证选的对不对、换脚时改哪一行。这是你「改引脚不再碰运气」的关键一课。</div>
+
+<h2>1 · 先还原问题：那个标签到底从哪来</h2>
+<p>回顾第 3 课板 dts 里这一段：</p>
+<pre><code>&amp;usart1 {
+    pinctrl-0 = &lt;&amp;<span class="hl">usart1_tx_pa9</span> &amp;<span class="hl">usart1_rx_pa10</span>&gt;;
+    pinctrl-names = "default";
+    current-speed = &lt;115200&gt;;
+    status = "okay";
+};</code></pre>
+<p><code>&amp;usart1_tx_pa9</code> 是一个<strong>pinctrl 节点标签</strong>（node label）。它不在板 dts 里、不在 SoC dtsi 里，而是在<strong>另一个单独的 include 文件</strong>——pinctrl dtsi。板 dts 第 2 行早已引用了它：</p>
+<pre><code>#include &lt;st/f4/stm32f407z(e-g)tx-pinctrl.dtsi&gt;</code></pre>
+<p>你本机的 pinctrl 文件路径：</p>
+<pre><code>zephyrproject/modules/hal/stm32/dts/st/f4/stm32f407z(e-g)tx-pinctrl.dtsi</code></pre>
+<p>现在打开它看看——近 2000 行，全是 <code>&amp;pinctrl { ... }</code> 包裹的引脚组合。</p>
+
+<div class="note"><strong>文件命名里的线索</strong>：<code>z(e-g)tx</code> 是封装脚数（144 pin LQFP）；<code>pinctrl</code> 即 Pin Control。不同封装的文件不同——别选错。</div>
+
+<h2>2 · pinctrl 的两层架构</h2>
+<p>pinctrl 在 Zephyr 中分两层，对应两个文件：</p>
+
+<div class="compare">
+  <div class="card">
+    <h4>SoC dtsi：基座</h4>
+    <p><code>stm32f4.dtsi</code> 定义 <code>pinctrl: pin-controller@40020000</code> 节点——它是 GPIO 控制器的寄存器基址和兼容字符串，以及所有 GPIO 端口子节点（gpioa~gpioi）。相当于「这栋楼」。</p>
+  </div>
+  <div class="card kconfig">
+    <h4>pinctrl dtsi：房间号</h4>
+    <p><code>stm32f407z(e-g)tx-pinctrl.dtsi</code> 用 <code>&amp;pinctrl</code> 引用这个基座，在里面定义<strong>所有可能的引脚组合</strong>。每条是一个独立节点，像楼里的房间编号。</p>
+  </div>
+</div>
+
+<p>两层合在一起，才构成完整的 pinctrl 树。在构建产物 <code>zephyr.dts</code> 里你能看到合并后的全貌。</p>
+
+<h2>3 · 解剖一个 pinctrl 节点</h2>
+<p>打开 pinctrl dtsi，搜 <code>usart1_tx_pa9</code>（约第 1829 行附近），你看到：</p>
+<pre><code>/omit-if-no-ref/ <span class="hl">usart1_tx_pa9</span>: usart1_tx_pa9 {
+    pinmux = &lt;STM32_PINMUX('A', 9, AF7)&gt;;
+    bias-pull-up;
+};</code></pre>
+
+<h3>逐行解释</h3>
+
+<dl>
+  <dt><code>/omit-if-no-ref/</code></dt>
+  <dd>Zephyr 构建指令：如果这个标签没被任何人引用，则<strong>不编译</strong>。所以板 dts 里写 <code>&amp;usart1_tx_pa9</code> 才会触发编译——未引用的引脚组合不占 Flash。</dd>
+
+  <dt><code>usart1_tx_pa9: usart1_tx_pa9</code></dt>
+  <dd>左边是<strong>标签</strong>（你在板 dts 里 <code>&amp;</code> 引用的名字），右边是<strong>节点名</strong>（在树里的唯一路径）。命名规则固定：<code>外设_信号_端口引脚</code>。<br>
+  如 <code>usart1</code>（外设）+ <code>tx</code>（信号/功能）+ <code>pa9</code>（端口 A、引脚 9）。</dd>
+
+  <dt><code>pinmux = &lt;STM32_PINMUX('A', 9, AF7)&gt;;</code></dt>
+  <dd><strong>三参数</strong>：<br>
+    <code>'A'</code> = GPIO 端口（A~I，对应芯片管脚上的 PA/PB/…）<br>
+    <code>9</code> = 该端口的引脚编号（0~15）<br>
+    <code>AF7</code> = Alternate Function 7（复用功能编号：USART1/2/3 就是 AF7；I2C1/2/3 是 AF4；SPI1 是 AF5）<br>
+    这个宏来自 <code>zephyr/include/zephyr/dt-bindings/pinctrl/stm32-pinctrl.h</code>。</dd>
+
+  <dt><code>bias-pull-up;</code></dt>
+  <dd>可选属性：TX 脚默认上拉（空载时保持确定电平）。RX 脚通常不写上拉（由对端驱动），但也不是硬规则。</dd>
+</dl>
+
+<div class="warn"><strong>查 AF 编号的硬办法</strong>：打开 STM32F407 数据手册（Datasheet），翻到「Alternate function mapping」表。但本课教的是软办法——直接搜 pinctrl dtsi，见第 4 节。</div>
+
+<h2>4 · 查引脚三步法</h2>
+<p>你要为 USART1 换引脚——比如换到 PB6 (TX) 和 PB7 (RX)，该怎么做？</p>
+
+<h3>步骤 ①：确认外设名</h3>
+<p>SoC dtsi 里 USART1 节点的标签是 <code>usart1</code>（不是 <code>uart1</code>），所以搜 pinctrl 时也要用 <code>usart1</code>。</p>
+
+<h3>步骤 ②：在 pinctrl dtsi 中搜索</h3>
+<p>打开 <code>stm32f407z(e-g)tx-pinctrl.dtsi</code>，搜 <code>usart1_</code>。F407 的 pinctrl 文件里，你能找到这些备选项：</p>
+
+<table>
+  <thead><tr><th>信号</th><th>标签名</th><th>端口·脚</th><th>复用功能</th></tr></thead>
+  <tbody>
+    <tr><td>TX</td><td><code>usart1_tx_pa9</code></td><td>PA9</td><td>AF7</td></tr>
+    <tr><td>TX</td><td><code>usart1_tx_pb6</code></td><td>PB6</td><td>AF7</td></tr>
+    <tr><td>RX</td><td><code>usart1_rx_pa10</code></td><td>PA10</td><td>AF7</td></tr>
+    <tr><td>RX</td><td><code>usart1_rx_pb7</code></td><td>PB7</td><td>AF7</td></tr>
+    <tr><td>CTS</td><td><code>usart1_cts_pa11</code></td><td>PA11</td><td>AF7</td></tr>
+    <tr><td>RTS</td><td><code>usart1_rts_pa12</code></td><td>PA12</td><td>AF7</td></tr>
+    <tr><td>CK</td><td><code>usart1_ck_pa8</code></td><td>PA8</td><td>AF7</td></tr>
+  </tbody>
+</table>
+
+<p>USART1 在 F407 上只有 PA9/PA10 和 PB6/PB7 两组可选 TX/RX——不是随便哪只脚都能当串口。</p>
+
+<h3>步骤 ③：核对硬件原理图</h3>
+<p>选好标签后，<strong>必须对比你的原理图</strong>：PB6 和 PB7 有没有被其他功能（如 I2C1 SCL/SDA）占用？如果有冲突，要么换一组引脚，要么拆掉冲突设备。</p>
+
+<div class="tip"><strong>举一反三</strong>：同样的方法查 I2C1——搜 <code>i2c1_</code> 可得 <code>i2c1_scl_pb6</code>、<code>i2c1_scl_pb8</code>、<code>i2c1_sda_pb7</code>、<code>i2c1_sda_pb9</code>。SPI1 搜 <code>spi1_</code> 有 <code>spi1_sck_pa5</code>/<code>pb3</code>、<code>spi1_miso_pa6</code>/<code>pb4</code>、<code>spi1_mosi_pa7</code>/<code>pb5</code>。所有外设遵循同一个模式。</div>
+
+<h2>5 · 换引脚实战：从 PA9/PA10 换到 PB6/PB7</h2>
+<p>现在你在板 dts 里改写一行：</p>
+
+<pre><code><span class="cmt">/* 原来：调试口在 PA9 / PA10 */</span>
+&amp;usart1 {
+    pinctrl-0 = &lt;<span class="hl">&amp;usart1_tx_pb6</span> <span class="hl">&amp;usart1_rx_pb7</span>&gt;;
+    pinctrl-names = "default";
+    current-speed = &lt;115200&gt;;
+    status = "okay";
+};</code></pre>
+
+<p>构建后打开 <code>build/zephyr/zephyr.dts</code>，搜索 <code>usart1</code>，核对合并后 <code>pinctrl-0</code> 是否指向了 <code>usart1_tx_pb6</code> 和 <code>usart1_rx_pb7</code>。</p>
+
+<div class="note"><strong>改回去也很容易</strong>：把 pinctrl-0 那行换回 <code>&amp;usart1_tx_pa9 &amp;usart1_rx_pa10</code> 即可。所有历史组合都在 pinctrl dtsi 里，不存在「忘了原来用哪只脚」的问题。</div>
+
+<h2>6 · pinctrl-names：不止有 default</h2>
+<p>一个外设可以有<strong>多组 pinctrl</strong>，对应不同工作状态：</p>
+<pre><code>&amp;usart1 {
+    pinctrl-0 = &lt;&amp;usart1_tx_pa9 &amp;usart1_rx_pa10&gt;;
+    pinctrl-1 = &lt;&amp;usart1_sleep_pa9 &amp;usart1_sleep_pa10&gt;;
+    pinctrl-names = "default", "sleep";
+    status = "okay";
+};</code></pre>
+
+<table>
+  <thead><tr><th>pinctrl-N</th><th>惯例名称</th><th>含义</th></tr></thead>
+  <tbody>
+    <tr><td><code>pinctrl-0</code></td><td><code>"default"</code></td><td>正常工作时的引脚功能</td></tr>
+    <tr><td><code>pinctrl-1</code></td><td><code>"sleep"</code></td><td>休眠时的低功耗引脚状态（如设为模拟输入省电）</td></tr>
+    <tr><td><code>pinctrl-2</code></td><td>自定义名</td><td>其他状态（如 <code>"idle"</code>），视驱动而定</td></tr>
+  </tbody>
+</table>
+
+<p><code>pinctrl-names</code> 的顺序<strong>必须与 pinctrl-N 编号一一对应</strong>：索引 0 是第一个名字，索引 1 是第二个名字……以此类推。驱动通过名字（而非索引）取状态，所以名字不能写错。</p>
+
+<p>对 STM32 而言，多数外设只用 <code>default</code> 就够了；sleep 状态主要用于对功耗敏感的电池设备。本课先掌握 default，需要时再回头看这个模式即可。</p>
+
+<div class="note"><strong>和 Kconfig 对照</strong>：pinctrl 只管引脚电气属性（复用功能、上下拉、驱动强度）。Kconfig 的 <code>CONFIG_SERIAL</code> 才管「要不要把串口驱动编进固件」。<strong>引脚即使配对了，Kconfig 没开，照样没输出。</strong>这是第 1 课「DT vs Kconfig」的引脚特化版。</div>
+
+<h2>7 · GPIO 模式 vs pinctrl 复用</h2>
+<p>你需要一眼分辨两个概念，因为它们在 dts 里用的是<strong>不同属性</strong>：</p>
+
+<div class="compare">
+  <div class="card">
+    <h4>gpios 属性</h4>
+    <p><strong>软件直接控制</strong> GPIO 的模式。如 LED 灯：<code>gpios = &lt;&amp;gpiof 9 GPIO_ACTIVE_HIGH&gt;</code>。应用层调 <code>gpio_pin_toggle()</code> 操作脚，不与 UART/SPI 外设复用混用。</p>
+  </div>
+  <div class="card kconfig">
+    <h4>pinctrl-0 属性</h4>
+    <p><strong>硬件外设接管</strong>引脚的复用。如 USART：<code>pinctrl-0 = &lt;&amp;usart1_tx_pa9&gt;</code>。引脚被 USART 控制器内部使用（AF7），<strong>此时你别再用 gpios 属性碰同一只脚</strong>。</p>
+  </div>
+</div>
+
+<blockquote>
+  口诀：<strong>LED / 按键 / 接插件 → gpios；UART / I2C / SPI / CAN / PWM → pinctrl。</strong>一个脚只能二选一。
+</blockquote>
+
+<h2>8 · 轻量动手（只读 + 可试改）</h2>
+<ol>
+  <li>打开本机 pinctrl dtsi：<br><code>zephyrproject/modules/hal/stm32/dts/st/f4/stm32f407z(e-g)tx-pinctrl.dtsi</code></li>
+  <li>搜索 <code>usart2</code>，列出你在 F407 上有几组可选 TX/RX 引脚。（答案：PA2/PA3 和 PD5/PD6。）</li>
+  <li>搜索 <code>i2c1</code>，找出 I2C1 的备选 SCL/SDA 引脚组合，和 USART1 PB6/PB7 有没有冲突？（答案：有——I2C1 也用 PB6/PB7。）</li>
+  <li>（可选）打开板 dts，如果 USART2 做上位机口（你的需求清单），写上对应的 <code>&amp;usart2 { ... }</code> 块。</li>
+  <li>（可选）构建后查 <code>build/zephyr/zephyr.dts</code>，搜索 <code>usart1</code> 或 <code>usart2</code>，核对合并后的 pinctrl-0 是否与你板 dts 里写的一致。</li>
+</ol>
+
+<h2>9 · 本课主读物（Primary source）</h2>
+<p>请阅读 Zephyr 官方 Pin Control 文档和第三方实战文章：</p>
+<ul>
+  <li><a href="https://zephyrproject.org/how-to-use-zephyr-pin-control-pinctrl-for-pin-multiplexing-and-configuration/"><strong>How to use Zephyr Pin Control (pinctrl) for pin multiplexing and configuration</strong></a>（Golioth / Mike Szczys）——深入浅出讲解 pinctrl 的设计动机与换引脚示例。</li>
+  <li><a href="https://github.com/zephyrproject-rtos/zephyr/blob/main/doc/hardware/pinctrl/index.rst"><strong>Pin Control (pinctrl) — Zephyr Project Documentation</strong></a>——官方偏干，备查。</li>
+</ul>
+
+<h2>10 · 小测验（提取练习）</h2>
+<div class="quiz">
+  <div class="question" data-correct="2">
+    <p class="qnum">QUESTION 1 / 4</p>
+    <p class="qtext"><code>&amp;usart1_tx_pa9</code> 这个标签是在哪个文件里定义的？</p>
+    <div class="choices">
+      <button class="choice">板级 BOARD.dts</button>
+      <button class="choice">SoC stm32f4.dtsi</button>
+      <button class="choice">pinctrl .dtsi 文件</button>
+      <button class="choice">prj.conf</button>
+    </div>
+    <p class="feedback">对：pinctrl dtsi 专门存放所有引脚组合的预定义节点，板 dts 只是用与号引用。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">QUESTION 2 / 4</p>
+    <p class="qtext"><code>STM32_PINMUX('A', 9, AF7)</code> 中的 AF7 是什么意思？</p>
+    <div class="choices">
+      <button class="choice">复用功能编号 7（USART 系列用 AF7）</button>
+      <button class="choice">ADC 的第 7 通道</button>
+      <button class="choice">GPIOA 的第 7 只引脚</button>
+      <button class="choice">时钟频率 7 MHz</button>
+    </div>
+    <p class="feedback">对：AF = Alternate Function，7 是 STM32 芯片手册里分配给 USART1/2/3 的复用编号。</p>
+  </div>
+
+  <div class="question" data-correct="3">
+    <p class="qnum">QUESTION 3 / 4</p>
+    <p class="qtext">把 USART1 TX 从 PA9 换到 PB6，在板 dts 里要改哪一行？</p>
+    <div class="choices">
+      <button class="choice">改 SoC dtsi 里的 usart1 节点 reg 属性</button>
+      <button class="choice">改 prj.conf 里的 CONFIG 宏</button>
+      <button class="choice">改 pinctrl dtsi 里 STM32_PINMUX 的值</button>
+      <button class="choice">改板 dts 里 pinctrl-0 那行的标签引用</button>
+    </div>
+    <p class="feedback">对：只需改 pinctrl-0 引用的标签——从 usart1_tx_pa9 换成 usart1_tx_pb6。SoC 和 pinctrl dtsi 都别动。</p>
+  </div>
+
+  <div class="question" data-correct="1">
+    <p class="qnum">QUESTION 4 / 4</p>
+    <p class="qtext">LED 用 <code>gpios</code> 属性，UART 用 <code>pinctrl-0</code> 属性。二者的本质区别是？</p>
+    <div class="choices">
+      <button class="choice">没有区别，只是属性名不同</button>
+      <button class="choice">gpios 给软件直接控制 GPIO，pinctrl 给硬件外设接管复用</button>
+      <button class="choice">gpios 只用于输出，pinctrl 只用于输入</button>
+      <button class="choice">pinctrl 是旧的写法，gpios 是新的写法</button>
+    </div>
+    <p class="feedback">对：gpios 管 GPIO 模式（CPU 软件操作脚），pinctrl 管复用功能（硬件外设接管脚）。一只脚只能二选一。</p>
+  </div>
+
+  <button class="reset" type="button">重做本课测验</button>
+</div>
+
+<h2>11 · 下一课预告</h2>
+<p>有了 pinctrl 这把钥匙，第 5 课我们学习 <strong>.overlay 文件</strong>：不碰板 dts，而是在应用目录里用 overlay 覆盖板级配置——这是日常开发中最常用的「非侵入式」改硬件方式。有疑问随时问我。</p>
+
+<footer>
+  <p>Devicetree 教学工作区 · <a href="0003-板级dts引用SoC与USART-LED.html">第 3 课</a> · <a href="../reference/04-pinctrl查引脚本查法地图.html">参考 04</a> · 下接 <a href="#">第 5 课（即将到来）</a> · <a href="../RESOURCES.md">RESOURCES</a></p>
+</footer>
+
+</body>
+</html>

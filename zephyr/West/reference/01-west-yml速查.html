@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>参考 · west.yml 速查</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Reference 01 · West 教学工作区</p>
+  <h1>west.yml 速查</h1>
+  <p class="sub">写清单时翻这一页。细节以官方 Manifests 文档为准。</p>
+  <p class="meta">配套 <a href="../lessons/0001-west-yml是购物清单.html">第 1 课</a> · 主来源 <a href="https://docs.zephyrproject.org/latest/develop/west/manifest.html">West Manifests</a></p>
+</header>
+
+<h2>骨架</h2>
+<pre><code>manifest:
+  version: "1.0"
+  defaults:
+    remote: zephyrproject-rtos
+    revision: main
+  remotes:
+    - name: zephyrproject-rtos
+      url-base: https://github.com/zephyrproject-rtos
+  projects:
+    - name: zephyr
+      revision: v3.7.0
+      import:
+        name-allowlist:
+          - cmsis_6
+          - hal_stm32
+  self:
+    path: my-app
+    west-commands: scripts/west-commands.yml   <span class="cmt"># 可选</span></code></pre>
+
+<h2>字段速查</h2>
+<table>
+  <thead>
+    <tr><th>键</th><th>必填？</th><th>要点</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>remotes[].name</code></td><td>有 remotes 则要</td><td>短名，供 projects 引用</td></tr>
+    <tr><td><code>remotes[].url-base</code></td><td>有 remotes 则要</td><td>与 <code>name</code> 或 <code>repo-path</code> 拼成完整 URL</td></tr>
+    <tr><td><code>projects[].name</code></td><td>是</td><td>唯一；不能是 <code>west</code> / <code>manifest</code></td></tr>
+    <tr><td><code>remote</code> 或 <code>url</code></td><td>二选一</td><td>缺则用 <code>defaults.remote</code></td></tr>
+    <tr><td><code>revision</code></td><td>否</td><td>branch / tag / SHA；默认常为 <code>master</code>（建议显式写）</td></tr>
+    <tr><td><code>path</code></td><td>否</td><td>相对 topdir 的本地路径；默认用 name</td></tr>
+    <tr><td><code>import</code></td><td>否</td><td><code>true</code> 或映射（含 allowlist）</td></tr>
+    <tr><td><code>clone-depth</code></td><td>否</td><td>浅克隆；revision 须为 branch/tag</td></tr>
+    <tr><td><code>self.path</code></td><td>否</td><td>清单仓在 topdir 下的目录名</td></tr>
+    <tr><td><code>version</code></td><td>建议</td><td>schema 版本字符串，如 <code>"1.0"</code>；请加引号</td></tr>
+  </tbody>
+</table>
+
+<h2>import 映射常用键</h2>
+<table>
+  <thead>
+    <tr><th>键</th><th>作用</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>file</code></td><td>要导入的清单文件，默认 <code>west.yml</code></td></tr>
+    <tr><td><code>name-allowlist</code></td><td>只导入这些 project 名</td></tr>
+    <tr><td><code>name-blocklist</code></td><td>排除这些名</td></tr>
+    <tr><td><code>path-prefix</code></td><td>给导入项目的本地 path 加前缀</td></tr>
+  </tbody>
+</table>
+
+<h2>拓扑一口清</h2>
+<table>
+  <thead>
+    <tr><th>名</th><th>manifest 仓</th><th>口诀</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>T1</td><td>zephyr</td><td>官方默认；本机 zephyrproject</td></tr>
+    <tr><td>T2</td><td>应用仓</td><td>产品可复现；example-application</td></tr>
+    <tr><td>T3</td><td>独立清单仓</td><td>多应用并列，清单本身无源码</td></tr>
+  </tbody>
+</table>
+
+<h2>常用命令</h2>
+<pre><code>west init -m &lt;manifest-url&gt; --mr &lt;rev&gt; &lt;topdir&gt;
+west init -l .                 <span class="cmt"># 当前仓作清单仓</span>
+west update
+west list
+west config manifest.path      <span class="cmt"># 查看清单仓路径配置</span></code></pre>
+
+<div class="note"><strong>记住</strong>：清单只负责把 Git 仓放到磁盘；板卡/驱动可见性看 <code>module.yml</code> 与构建参数。改清单仓内容用 Git，不靠 west。</div>
+
+<footer>West 教学工作区 · 参考 01 · <a href="https://docs.zephyrproject.org/latest/develop/west/manifest.html">Manifests</a> · <a href="https://docs.zephyrproject.org/latest/develop/west/workspaces.html">Workspaces</a></footer>
+
+</body>
+</html>

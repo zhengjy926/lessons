@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>参考 03 · 板级 dts 读法地图</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Reference · 参考文档</p>
+  <h1>板级 dts 读法地图</h1>
+  <p class="sub">打开 BOARD.dts 时按这个顺序扫：include → chosen → 板载节点 → &amp;外设。</p>
+  <p class="meta">配套课程：<a href="../lessons/0003-板级dts引用SoC与USART-LED.html">第 3 课</a> · 来源：<a href="https://docs.zephyrproject.org/latest/build/dts/intro-input-output.html">Input/output</a>、<a href="https://docs.zephyrproject.org/latest/build/dts/howtos.html">HOWTOs</a></p>
+</header>
+
+<h2>一句话本质</h2>
+<blockquote>
+  板级 <code>.dts</code> = <strong>include SoC 骨架</strong> + <strong>描述板上零件</strong> + <strong>用 <code>&amp;label</code> 启用/配脚/选定角色</strong>。不要重写整颗芯片的节点树。
+</blockquote>
+
+<h2>阅读顺序</h2>
+<table>
+  <thead>
+    <tr><th>顺序</th><th>看什么</th><th>问自己</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>1</td>
+      <td><code>#include</code> SoC <code>.dtsi</code>、pinctrl <code>.dtsi</code></td>
+      <td>芯片与封装对不对？pinctrl 文件名是否连字符？</td>
+    </tr>
+    <tr>
+      <td>2</td>
+      <td><code>/chosen</code></td>
+      <td>console / shell-uart 指向哪路 UART？</td>
+    </tr>
+    <tr>
+      <td>3</td>
+      <td><code>leds</code> / <code>gpio-keys</code> 等</td>
+      <td>板上零件的 <code>gpios</code> 是否对原理图？</td>
+    </tr>
+    <tr>
+      <td>4</td>
+      <td><code>/aliases</code></td>
+      <td><code>led0</code> 等是否指向上面的灯节点？</td>
+    </tr>
+    <tr>
+      <td>5</td>
+      <td><code>&amp;usartN</code> / <code>&amp;i2cN</code> …</td>
+      <td><code>status</code>、<code>pinctrl-0</code>、<code>current-speed</code> 齐了吗？</td>
+    </tr>
+    <tr>
+      <td>6</td>
+      <td>构建产物 <code>zephyr.dts</code></td>
+      <td>合并后节点是否仍 okay、chosen 是否生效？</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>USART 调试口惯用块</h2>
+<pre><code>chosen {
+    zephyr,console = &amp;usart1;
+    zephyr,shell-uart = &amp;usart1;
+};
+
+&amp;usart1 {
+    pinctrl-0 = &lt;&amp;usart1_tx_pa9 &amp;usart1_rx_pa10&gt;;
+    pinctrl-names = "default";
+    current-speed = &lt;115200&gt;;
+    status = "okay";
+};</code></pre>
+
+<h2>两灯惯用块</h2>
+<pre><code>leds {
+    compatible = "gpio-leds";
+    led0_green: led_0 {
+        gpios = &lt;&amp;gpiof 9 GPIO_ACTIVE_HIGH&gt;;
+    };
+    led1_red: led_1 {
+        gpios = &lt;&amp;gpiof 10 GPIO_ACTIVE_HIGH&gt;;
+    };
+};
+
+aliases {
+    led0 = &amp;led0_green;
+    led1 = &amp;led1_red;
+};</code></pre>
+
+<h2>启用外设三件套</h2>
+<ol>
+  <li><code>status = "okay"</code></li>
+  <li><code>pinctrl-0</code> + <code>pinctrl-names = "default"</code></li>
+  <li>外设相关属性（如 UART 的 <code>current-speed</code>）</li>
+</ol>
+
+<div class="warn"><strong>F407 pinctrl include</strong>：<code>stm32f407z(e-g)tx-pinctrl.dtsi</code>（连字符）。写错则 pin 标签全部失效。</div>
+
+<div class="note"><strong>软件别忘</strong>：板 <code>*_defconfig</code> 至少常有 <code>CONFIG_GPIO</code>、<code>CONFIG_SERIAL</code>、<code>CONFIG_CONSOLE</code>、<code>CONFIG_UART_CONSOLE</code>——与 DT 的 chosen/USART 配套。</div>
+
+<footer>
+  <p>Devicetree 教学工作区 · <a href="../lessons/0003-板级dts引用SoC与USART-LED.html">第 3 课</a> · <a href="02-节点与关键属性速查.html">参考 02</a></p>
+</footer>
+
+</body>
+</html>
