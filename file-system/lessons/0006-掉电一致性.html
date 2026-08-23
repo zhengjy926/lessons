@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 6 课 · 掉电一致性：写一半断电会发生什么</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0006 · 文件系统教学工作区</p>
+  <h1>掉电一致性：写一半断电会发生什么</h1>
+  <p class="sub">第 5 课的"写"是分步骤落盘的：分配块、写数据、改 inode。如果在某两步之间断电，磁盘上就是"写了一半"的中间状态。这一课我们亲手制造断电，并写出"日志"来拯救它。</p>
+  <p class="meta">预计 30 分钟 · 需要编译运行 · 承接 <a href="0005-文件API-open-read-write-close.html">第 5 课</a> · 术语见 <a href="../reference/02-文件系统术语表.html">术语表</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：学完你会亲眼看到四种断电场景（坏顺序损坏、漏块、日志回滚、正常提交），并亲手写出 <code>mfs_append_safe</code>（先记后改）和 <code>mfs_recover</code>（回滚）。你会明白 <strong>LittleFS 为什么被设计成那样</strong>——因为它要为嵌入式 Flash 解决"随时可能断电"的生存问题。</div>
+
+<h2>1 · 问题：写一半断电会发生什么？</h2>
+
+<p>回顾第 5 课的 <code>mfs_write</code>：追加 4 字节，其实要落盘好几处：</p>
+<pre><code><span class="cmt">/* 一次"追加"其实包含多个落盘步骤 */</span>
+① 分配新块       -&gt; 改位图，落盘
+② 写数据到新块   -&gt; 落盘
+③ 更新 inode     -&gt; nblocks+1、size 变大、指向新块，落盘
+④ 清日志         -&gt; 落盘</code></pre>
+
+<p>问题在于：<strong>每一步都单独落盘</strong>。如果在 ①和②、②和③、③和④ 之间断电，磁盘上就停在一个"半新不旧"的状态：</p>
+
+<ul>
+  <li>断电在 ① 之后、② 之前：位图标了块已用，但数据没写 → <strong>块泄漏</strong>（孤儿块）。</li>
+  <li>断电在 ② 之后、③ 之前：数据写了，但 inode 还不知道 → 数据成了<strong>孤儿</strong>（没人引用，白写）。</li>
+  <li>断电在 ③ 之后、④ 之前：inode 更新了，但日志还没清 → 必须决定"算不算数"。</li>
+</ul>
+
+<p><strong>类比</strong>：会计记账，账本要先写"借"再写"贷"，停电正好卡在中间——账本可能"记了贷但没记借"或者相反。崩溃一致性（crash consistency）要解决的就是：<strong>断电后，账本必须是"完整的旧账"或"完整的新账"，绝不能是"撕了一半"的账</strong>。这就是原子性（atomicity）。</p>
+
+<h2>2 · 设计思想：要么全发生，要么全不发生</h2>
+
+<p>业界有三大工具，本课实现前两个的微缩版：</p>
+
+<table>
+  <thead>
+    <tr><th>工具</th><th>思路</th><th>代价</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><strong>顺序（ordering）</strong></td><td>先写数据、后改元数据——断电后数据不会"被错误引用"</td><td>只能防损坏，防不了泄漏</td></tr>
+    <tr><td><strong>日志（journaling）</strong></td><td>先把"意图"写进一个专门区域，落盘确认后再改真数据；断电后重放或回滚</td><td>每次操作多写一块（日志）</td></tr>
+    <tr><td><strong>写时复制（COW）</strong></td><td>不覆盖旧数据，写全新一块、原子切换指针（第 7 课 LittleFS 用这个）</td><td>旧块需要回收</td></tr>
+  </tbody>
+</table>
+
+<div class="note"><strong>本课的核心认知</strong>："数据先于元数据"的顺序能保证文件不损坏，但断电后可能漏块（空间损失）；要连空间都不漏，就得靠日志"记账"——断电后看一眼日志，就知道这次操作该不该算数。</div>
+
+<h2>3 · 先看"坏顺序"有多糟（场景 A）</h2>
+
+<p>如果图省事，先改 inode 再写数据（<code>mfs_append_bad</code>）：</p>
+<pre><code><span class="cmt">/* 坏顺序：先改元数据，再写数据 */</span>
+in.nblocks++;  in.blocks[..] = nb;  in.size += len;
+g_itab[ino] = in;
+itab_save();                          <span class="cmt">/* ① inode 已更新，指向新块 */</span>
+write_block_partial(nb, data, 0, len); <span class="cmt">/* ② 再写数据 —— 断电就在这 */</span></code></pre>
+
+<p>断电在 ①② 之间 → <strong>inode 声称"文件有 4100 字节、用了块 6"，但块 6 根本没写进去</strong>。读文件尾部，得到的是 00 00 00 00 而不是 ZZZZ——文件"假性变大"，数据丢了。这就是损坏。</p>
+
+<div class="warn"><strong>写代码时我们真踩的坑</strong>：一开始忘了 <code>g_itab[ino] = in</code>（改了局部变量没写回缓存），inode 更新根本没落盘，四个场景全乱套。记住：<strong>改了 inode 副本，必须写回 <code>g_itab</code> 再 <code>itab_save()</code></strong>。这和第 4 课"in_use 忘了置 1"是同一类错误——改了缓存没同步回结构体。</div>
+
+<h2>4 · 代码演进：日志（journal）+ 回滚</h2>
+
+<h3>4a · 磁盘布局 v6：腾出一块做日志</h3>
+<pre><code><span class="cmt">/* 块 0 超级块 / 块 1 位图 / 块 2 根目录 / 块 3 inode 表 / */</span>
+<span class="hl">/* 块 4 日志（1 个事务槽）*/</span>
+#define MFS_JOURNAL_BLOCK 4
+#define MFS_DATA_START    5   <span class="cmt">/* 数据区从 5 开始 */</span>
+
+<span class="cmt">/* 日志记录：描述"一个正在进行的追加"的意图 */</span>
+struct mfs_journal {
+    uint32_t magic;                       <span class="cmt">/* = MFS_JOURNAL_MAGIC 表示有效 */</span>
+    uint32_t inode;                       <span class="cmt">/* 要改的 inode */</span>
+    uint32_t old_size, old_nblocks;       <span class="cmt">/* 旧状态 */</span>
+    uint32_t new_nblocks;                 <span class="cmt">/* 新块数 */</span>
+    uint32_t new_blocks[8];               <span class="cmt">/* 本次新分配的块 */</span>
+};</code></pre>
+
+<h3>4b · mfs_append_safe()：数据先写，意图先记（write-ahead）</h3>
+<pre><code><span class="cmt">/* 好顺序：数据先写 -&gt; 意图写日志 -&gt; 改 inode -&gt; 清日志 */</span>
+<span class="cmt">/* ① 分配新块 + 先写数据（没人引用它，断电也不影响一致性） */</span>
+alloc_blocks(1, &amp;nb);
+write_block_partial(nb, data, 0, len);
+
+<span class="cmt">/* ② 写意图到日志（write-ahead：日志先于元数据落盘） */</span>
+j.magic = MFS_JOURNAL_MAGIC;  j.inode = ino;
+j.old_size = in.size;  j.old_nblocks = in.nblocks;
+j.new_nblocks = in.nblocks + 1;  j.new_blocks[0] = nb;
+journal_write(&amp;j);
+
+<span class="cmt">/* ③ 改元数据 */</span>
+in.nblocks++;  in.blocks[in.nblocks-1] = nb;  in.size += len;
+g_itab[ino] = in;
+itab_save();
+
+<span class="cmt">/* ④ 清日志（事务完成） */</span>
+memset(&amp;j, 0, sizeof j);
+journal_write(&amp;j);</code></pre>
+
+<h3>4c · mfs_recover()：挂载时发现日志，就回滚（undo）</h3>
+<pre><code><span class="cmt">/* 挂载时调用：如果日志里有未完成事务，回滚到旧状态 */</span>
+int mfs_recover(void)
+{
+    journal_read(&amp;j);
+    if (j.magic != MFS_JOURNAL_MAGIC) return 0;   <span class="cmt">/* 没事务，正常 */</span>
+
+    <span class="cmt">/* 释放本次新分配的块，恢复 inode 旧状态，清日志 */</span>
+    for (i = 0; i &lt; j.new_nblocks - j.old_nblocks; i++)
+        free_block(j.new_blocks[i]);
+    in.size = j.old_size;  in.nblocks = j.old_nblocks;
+    g_itab[j.inode] = in;
+    itab_save();
+    memset(&amp;j, 0, sizeof j);  journal_write(&amp;j);
+}</code></pre>
+
+<div class="note"><strong>设计思想</strong>：日志像"事故黑匣子"。操作前先把"我打算干吗"写进去，真正的修改在日志落盘确认之后才动手。断电后重启（挂载时）一看黑匣子：有记录 = 这次操作没做完 → 回滚（undo），文件回到旧状态；没记录 = 一切正常。这样"追加"就变成了<strong>原子操作</strong>：要么完整发生，要么像没发生过。</div>
+
+<h2>5 · 动手：制造四次断电，亲眼看结果</h2>
+<p>完整代码在 <code>labs/0006/</code>。编译运行：</p>
+<pre><code><span class="cmt"># PowerShell：先进入 labs/0006</span>
+cd f:\note\file-system\labs\0006
+
+<span class="cmt"># 编译</span>
+gcc -o mfs6 main.c mfs.c disk.c
+
+<span class="cmt"># 运行</span>
+.\mfs6.exe</code></pre>
+
+<p>四个场景的输出（重点看尾部字节和位图）：</p>
+<pre><code>=== A: BAD order (metadata first) + power loss ===
+[POWER LOSS] write #3 to block 6 LOST!
+root directory:
+  data.txt     inode  0    4100 bytes  blocks 5 6
+  tail 4 bytes: 00 00 00 00
+  -&gt; expected ZZZZ (5a 5a 5a 5a), got 00 00 00 00: file claims 4100B but data lost
+
+=== B: good order + power loss BEFORE journal ===
+[POWER LOSS] write #3 to block 4 LOST!
+mfs_recover: journal empty, filesystem consistent
+root directory:
+  data.txt     inode  0    4096 bytes  blocks 5
+bitmap (blocks 0..15): 1111111000000000
+  tail 4 bytes: 32 33 34 35
+  -&gt; file intact (old state), but 1 block leaked in bitmap
+
+=== C: good order + power loss AFTER journal, BEFORE inode ===
+[POWER LOSS] write #4 to block 3 LOST!
+mfs_recover: found unfinished transaction (inode 0), rolling back
+mfs_recover: rollback done (size=4096, nblocks=1)
+root directory:
+  data.txt     inode  0    4096 bytes  blocks 5
+bitmap (blocks 0..15): 1111110000000000
+  tail 4 bytes: 32 33 34 35
+  -&gt; rollback: file stays old, block reclaimed -- ATOMIC
+
+=== D: good order + NO power loss ===
+mfs_append_safe: 'data.txt' appended (size=4100, new block 6)
+mfs_recover: journal empty, filesystem consistent
+root directory:
+  data.txt     inode  0    4100 bytes  blocks 5 6
+bitmap (blocks 0..15): 1111111000000000
+  tail 4 bytes: 5a 5a 5a 5a
+  -&gt; append committed: tail is ZZZZ (5a 5a 5a 5a)</code></pre>
+
+<p><strong>读输出时问自己</strong>：</p>
+<ol>
+  <li>场景 A 里，文件为什么"声称 4100 字节"但尾部是 00？——inode 先更新了（说用了块 6），可块 6 的数据写断电丢了。<strong>这是最坏的情况：文件损坏。</strong></li>
+  <li>场景 B 的位图为什么比 C 多一个 <code>1</code>？——B 断电在日志写之前，日志为空无法判断，块 6 <strong>泄漏</strong>；C 断电在日志写之后，recover 靠日志<strong>回收</strong>了块 6（位图少一个 1）。</li>
+  <li>场景 D 尾部为什么是 <code>5a 5a 5a 5a</code>？——没断电，追加完整提交，数据就是 ZZZZ。</li>
+</ol>
+
+<h2>6 · 精读推荐（本课的原始资料）</h2>
+<ul>
+  <li><strong>必读</strong>：OSTEP《Operating Systems: Three Easy Pieces》第 42 章 <a href="https://pages.cs.wisc.edu/~remzi/OSTEP/file-journaling.pdf">FSCK and Journaling</a>（PDF，免费）——本课的"坏顺序 vs 好顺序 vs 日志"就是这一章的微缩版；读 "Journaling" 一节，你会看到真实的 ext3 日志也是"先写日志再改数据"。</li>
+  <li><strong>预告</strong>：<a href="https://github.com/littlefs-project/littlefs/blob/master/DESIGN.md">LittleFS · DESIGN.md</a>——嵌入式里断电问题更狠（Flash 还会磨损），LittleFS 用"小日志 + 写时复制"来解决。下一课（第 7 课）我们会把它和本课的 mfs 对上号。</li>
+</ul>
+
+<h2>7 · 小测验（凭记忆回答，再点选项看反馈）</h2>
+<div class="quiz">
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q1</p>
+    <p class="qtext">崩溃一致性（crash consistency）要保证什么？</p>
+    <div class="choices">
+      <button class="choice">A. 文件永远能变大</button>
+      <button class="choice">B. 断电后要么旧态要么新态</button>
+      <button class="choice">C. 磁盘永远不坏</button>
+      <button class="choice">D. 写入永远成功</button>
+    </div>
+    <p class="feedback">B。操作必须原子：断电后不能停在"半新不旧"的中间状态。</p>
+  </div>
+
+  <div class="question" data-correct="2">
+    <p class="qnum">Q2</p>
+    <p class="qtext">坏顺序（先改 inode 再写数据）断电后会发生什么？</p>
+    <div class="choices">
+      <button class="choice">A. 一切都很正常</button>
+      <button class="choice">B. 只是浪费一块空间</button>
+      <button class="choice">C. 文件指向没数据的块</button>
+      <button class="choice">D. 日志会自动修复</button>
+    </div>
+    <p class="feedback">C。inode 说"文件变大了"，但数据块没写进去——文件损坏（读尾是垃圾）。</p>
+  </div>
+
+  <div class="question" data-correct="3">
+    <p class="qnum">Q3</p>
+    <p class="qtext">日志的"write-ahead（先写日志）"指的是？</p>
+    <div class="choices">
+      <button class="choice">A. 日志放在磁盘最前面</button>
+      <button class="choice">B. 日志先备份进内存</button>
+      <button class="choice">C. 数据本身写两次</button>
+      <button class="choice">D. 意图先落盘再改元数据</button>
+    </div>
+    <p class="feedback">D。先把"我要干吗"写进日志并落盘，确认后再改真正的元数据。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q4</p>
+    <p class="qtext">断电在"日志已写、inode 未改"时，recover 会怎么做？</p>
+    <div class="choices">
+      <button class="choice">A. 回滚：释放新块，文件保持旧态</button>
+      <button class="choice">B. 重放：把 inode 改完</button>
+      <button class="choice">C. 忽略：直接继续使用</button>
+      <button class="choice">D. 报错：文件已损坏</button>
+    </div>
+    <p class="feedback">A。日志有效 = 事务没做完 → 回滚（undo）：释放新块、恢复旧状态、清日志，文件回到旧态。</p>
+  </div>
+
+</div>
+
+<div class="q-callout note"><strong>有问题就问</strong>：本课是理解"为什么文件系统要设计得这么复杂"的关键一课。如果"顺序、日志、回滚"哪个没想通，停下来问我。下一课是收尾前的高潮：<strong>把 mfs 的每个零件对到真实世界</strong>——FATFS 的 FAT 表、LittleFS 的 COW、Zephyr 的 <code>fs_*</code>，然后在 Zephyr 里真正挂载 LittleFS。</div>
+
+<footer>
+  <p>文件系统教学工作区 · <a href="../reference/01-存储与文件系统概念地图.html">概念地图</a> · <a href="../reference/02-文件系统术语表.html">术语表</a> · <a href="0005-文件API-open-read-write-close.html">第 5 课</a> · 动手实验在 <code>labs/0006/</code></p>
+</footer>
+
+</body>
+</html>

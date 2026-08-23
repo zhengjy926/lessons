@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 3 课 · 目录与第一个文件：用名字找数据</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0003 · 文件系统教学工作区</p>
+  <h1>目录与第一个文件：用名字找数据</h1>
+  <p class="sub">第 2 课我们能分配块了，但数据还是"裸块"——你记不住"配置在第 4 块"。这一课我们让磁盘真正"存下第一个文件"：给数据起个名字。</p>
+  <p class="meta">预计 25 分钟 · 需要编译运行 · 承接 <a href="0002-超级块与位图.html">第 2 课</a> · 术语见 <a href="../reference/02-文件系统术语表.html">术语表</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：学完你会亲手写出 <code>mfs_create()</code> / <code>mfs_read()</code> / <code>mfs_list()</code>——文件系统第一次能"用名字存取数据"。这是整个课程第一个<strong>能跑的完整文件系统</strong>（虽然很小），你将看到"文件"和"目录"这两个概念到底是怎么从代码里长出来的。</div>
+
+<h2>1 · 问题：数据存下了，但"用名字找"呢？</h2>
+
+<p>第 2 课结束，管理员（文件系统）已经会盘点（位图）、会记账了。但看下面这段"第 2 课风格"的用法，你马上会皱眉：</p>
+
+<pre><code><span class="cmt">/* 想存一条配置：直接找块号写 */</span>
+int blk = mfs_alloc_block();        <span class="cmt">/* 拿到块号，比如 4 */</span>
+disk_write(blk, cfg_buf);           <span class="cmt">/* 写进第 4 块 */</span>
+
+<span class="cmt">/* 明天想读回来：你还记得是第 4 块吗？ */</span></code></pre>
+
+<p>问题很清楚：<strong>块号是文件系统的私事</strong>，你根本不想记"配置在第 4 块"。你要的是说"把 <code>motor.cfg</code> 读给我"。</p>
+
+<p><strong>仓库类比</strong>：管理员盘点完，开始正式<strong>存东西</strong>了。客人（应用）说"把跑马灯配置存起来"，管理员给这件东西贴个标签、记进台账：<strong>标签 → 东西放在哪格</strong>。这件"有名字的东西"就是<strong>文件（file）</strong>；那张"标签 → 位置"的台账就是<strong>目录（directory）</strong>。</p>
+
+<div class="note"><strong>关键认知</strong>：到目前为止，"文件"对我们只有两个成分——<strong>名字</strong> + <strong>一串字节</strong>。目录的作用就是把这俩绑在一起：<code>名字 → 数据在哪、多大</code>。剩下的（目录的目录、权限、时间戳…）都是后话。</div>
+
+<h2>2 · 设计思想：目录就是一张"名字 → 位置"的表</h2>
+
+<p>目录项（<code>struct mfs_dirent</code>）是目录里的一行：</p>
+<pre><code><span class="cmt">/* 目录项：一行 = "名字 -> 数据从哪块开始 + 多大" */</span>
+struct mfs_dirent {
+    char     name[MFS_NAME_MAX]; <span class="cmt">/* 文件名 */</span>
+    uint32_t first_block;        <span class="cmt">/* 数据起始块 */</span>
+    uint32_t size;               <span class="cmt">/* 文件大小（字节） */</span>
+    uint8_t  in_use;             <span class="cmt">/* 1 = 条目有效 */</span>
+    uint8_t  reserved[3];
+};</code></pre>
+
+<p>目录本身也是一个"文件"，只是内容特殊（存的是目录项）。我们把它放在磁盘上一个固定的块——<strong>根目录</strong>。布局升级为：</p>
+
+<table>
+  <thead>
+    <tr><th>块号</th><th>用途</th><th>内容</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>0</td><td>超级块</td><td>魔数、总块数、位图块号、数据区起点</td></tr>
+    <tr><td>1</td><td>位图</td><td>每块 1 bit：1=已用，0=空闲</td></tr>
+    <tr><td>2</td><td><strong>根目录</strong></td><td>24 个目录项：名字 → 起始块 + 大小</td></tr>
+    <tr><td>3 .. 255</td><td>数据区</td><td>文件的正文</td></tr>
+  </tbody>
+</table>
+
+<div class="pipeline">
+  <div class="pipe-stage"><div class="st">块 0</div><div class="io">超级块</div><div class="tool">户口本</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">块 1</div><div class="io">位图</div><div class="tool">记账本</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">块 2</div><div class="io">根目录</div><div class="tool">台账</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">块 3..255</div><div class="io">数据区</div><div class="tool">文件正文</div></div>
+</div>
+
+<h2>3 · 代码演进：mfs 第一次"存文件"</h2>
+
+<h3>3a · mfs_create()：登记 + 分配 + 写入</h3>
+<p>建一个文件要三步：<strong>找空目录项 → 分配连续块 → 把数据写进块</strong>，最后把"名字 → 位置"登记进台账：</p>
+<pre><code><span class="cmt">/* 创建文件：登记目录项 + 分配连续块 + 写入数据 */</span>
+int mfs_create(const char *name, const uint8_t *data, uint32_t size)
+{
+    uint32_t nblocks = (size + MFS_BLOCK_SIZE - 1) / MFS_BLOCK_SIZE;
+    ...
+    dir_read(root);                 <span class="cmt">/* 把台账读进内存 */</span>
+
+    <span class="cmt">/* ① 检查重名，并找一个空目录项 */</span>
+    for (i = 0; i &lt; MFS_MAX_FILES; i++) {
+        if (root[i].in_use &amp;&amp; strcmp(root[i].name, name) == 0) return -1;
+        if (!root[i].in_use &amp;&amp; slot &lt; 0) slot = i;
+    }
+
+    blk = alloc_contiguous(nblocks); <span class="cmt">/* ② 找 nblocks 个连续空闲块 */</span>
+    <span class="cmt">/* ③ 一块一块写入（最后一块要补零，见下） */</span>
+    ...
+    <span class="cmt">/* ④ 登记台账：名字 -> 起始块 + 大小 */</span>
+    strncpy(root[slot].name, name, MFS_NAME_MAX - 1);
+    root[slot].first_block = (uint32_t)blk;
+    root[slot].size        = size;
+    root[slot].in_use      = 1;
+    dir_write(root);            <span class="cmt">/* 台账写回磁盘 */</span>
+}</code></pre>
+
+<div class="warn"><strong>块粒度第三次"咬人"</strong>：文件最后一块往往填不满 4096 字节，但 <code>disk_write</code> 只认整块。所以写入时要用一个临时块缓冲区，<strong>先清零再拷入实际数据</strong>——否则块里会残留磁盘上旧的内容（第 1 课的"出厂全 0"就保证了没写过的地方是干净的）。</div>
+
+<pre><code><span class="cmt">/* 把 data[offset..offset+len) 写入第 blk 块：只写整块，多余的字节补零 */</span>
+static void write_block_partial(int blk, const uint8_t *data,
+                                uint32_t offset, uint32_t len)
+{
+    uint8_t buf[MFS_BLOCK_SIZE];
+    memset(buf, 0, sizeof buf);
+    memcpy(buf, data + offset, len);
+    disk_write(blk, buf);
+}</code></pre>
+
+<h3>3b · mfs_read()：顺着目录找到数据</h3>
+<pre><code><span class="cmt">/* 读取文件内容：从目录项找到起始块，按块读出 */</span>
+int mfs_read(const char *name, uint8_t *out, uint32_t size)
+{
+    dir_read(root);
+    <span class="cmt">/* ① 在台账里按名字找到目录项 */</span>
+    for (i = 0; i &lt; MFS_MAX_FILES; i++)
+        if (root[i].in_use &amp;&amp; strcmp(root[i].name, name) == 0) { idx = i; break; }
+    if (idx &lt; 0) return -1;
+
+    <span class="cmt">/* ② 从起始块开始，一块一块读出，只拷需要的字节 */</span>
+    disk_read(root[idx].first_block + i, blkbuf);
+    memcpy(out + offset, blkbuf, len);
+}</code></pre>
+
+<p><code>mfs_list()</code> 就是遍历目录打印 <code>名字 / 大小 / 起始块</code>；<code>mfs_delete()</code> 就是"释放数据块 + 把目录项 in_use 清 0"。思路全都在第 2 课的位图之上，没有新魔法。</p>
+
+<div class="note"><strong>设计思想</strong>：把"名字"和"数据在哪"绑在一起的，是目录项；把"哪些块空闲"记住的，是位图。文件系统所有功能，都是在这两样东西上"叠操作"。你此刻写的 mfs，已经是一个<strong>真实文件系统的微缩版</strong>了。</div>
+
+<h2>4 · 动手：编译运行，存下第一个文件</h2>
+<p>完整代码在 <code>labs/0003/</code>。编译运行：</p>
+<pre><code><span class="cmt"># PowerShell：先进入 labs/0003</span>
+cd f:\note\file-system\labs\0003
+
+<span class="cmt"># 编译</span>
+gcc -o mfs3 main.c mfs.c disk.c
+
+<span class="cmt"># 运行</span>
+.\mfs3.exe</code></pre>
+
+<p>你应该看到类似这样的输出：</p>
+<pre><code>mfs_check: ok (magic 0x4d465300, 256 blocks, data starts at 3)
+--- create files ---
+mfs_create: 'hello.txt' -> blocks 3..3 (34 bytes)
+mfs_create: 'motor.cfg' -> blocks 4..4 (24 bytes)
+root directory:
+  hello.txt           34 bytes  first block 3
+  motor.cfg           24 bytes  first block 4
+--- read hello.txt back ---
+read back: Hello, filesystem! -- mfs lesson 3
+--- duplicate name should fail ---
+mfs_create: file 'hello.txt' already exists
+--- delete motor.cfg ---
+mfs_delete: 'motor.cfg' freed 1 block(s)
+root directory:
+  hello.txt           35 bytes  first block 3
+--- read deleted file should fail ---
+mfs_read: no such file 'motor.cfg'</code></pre>
+
+<p><strong>读代码时问自己</strong>：</p>
+<ol>
+  <li>为什么 <code>hello.txt</code> 只有 34 字节，却占了一整块（块 3）？——文件系统按块分配，34 字节也要一整个 4096 的块（1 块）。这就是嵌入式上"小文件浪费空间"的真相。</li>
+  <li>重名为什么失败？——目录项是"名字 → 位置"，同名会让台账对不上。</li>
+  <li>删除 <code>motor.cfg</code> 后，块 4 空出来了，但它是"孤零零的一块"——这为第 4 课埋了个大坑。</li>
+</ol>
+
+<h2>5 · 精读推荐（本课的原始资料）</h2>
+<ul>
+  <li><strong>必读</strong>：OSTEP《Operating Systems: Three Easy Pieces》第 39 章 <a href="https://pages.cs.wisc.edu/~remzi/OSTEP/file-intro.pdf">Files and Directories</a>（PDF，免费）——"文件是持久存储的抽象""目录提供名字到 inode 的映射"，本课的 dirent + 根目录就是它的微缩版。读开头到 "The File Abstraction" 一节就够。</li>
+  <li><strong>随时查</strong>：本工作区 <a href="../reference/01-存储与文件系统概念地图.html">概念地图</a> 与 <a href="../reference/02-文件系统术语表.html">术语表</a>（文件、目录、inode）。</li>
+</ul>
+
+<h2>6 · 小测验（凭记忆回答，再点选项看反馈）</h2>
+<div class="quiz">
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q1</p>
+    <p class="qtext">目录（directory）本质上是什么？</p>
+    <div class="choices">
+      <button class="choice">A. 一块独立的高速缓存</button>
+      <button class="choice">B. 保存名字与位置的特殊文件</button>
+      <button class="choice">C. 磁盘的物理分区表</button>
+      <button class="choice">D. 用于加速读取的索引</button>
+    </div>
+    <p class="feedback">B。目录是一个特殊的文件，里面是一行行"名字 → 起始块 + 大小"的目录项。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q2</p>
+    <p class="qtext">目录项（dirent）里记录了文件的哪些信息？</p>
+    <div class="choices">
+      <button class="choice">A. 名字与数据起始块</button>
+      <button class="choice">B. 磁盘的读写速度</button>
+      <button class="choice">C. 文件的创建者</button>
+      <button class="choice">D. 文件的优先级</button>
+    </div>
+    <p class="feedback">A。名字 + first_block + size。这就是"用名字找数据"的全部秘密。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q3</p>
+    <p class="qtext">本课"连续分配"（contiguous）是什么意思？</p>
+    <div class="choices">
+      <button class="choice">A. 一个文件占连续若干块</button>
+      <button class="choice">B. 文件按名字排序存放</button>
+      <button class="choice">C. 每块存一个不同的文件</button>
+      <button class="choice">D. 文件分散在整盘各处</button>
+    </div>
+    <p class="feedback">A。alloc_contiguous() 找 nblocks 个连在一起的空闲块。第 4 课会暴露它的毛病。</p>
+  </div>
+
+  <div class="question" data-correct="2">
+    <p class="qnum">Q4</p>
+    <p class="qtext">为什么写文件最后一块时，要先把缓冲区清零再拷贝？</p>
+    <div class="choices">
+      <button class="choice">A. 让磁盘更省电</button>
+      <button class="choice">B. 让文件名更短</button>
+      <button class="choice">C. 只能写整块，多余清零</button>
+      <button class="choice">D. 减少位图的大小</button>
+    </div>
+    <p class="feedback">C。块粒度：最后一块填不满也要写整块，不清零会残留磁盘旧内容。</p>
+  </div>
+
+</div>
+
+<div class="q-callout note"><strong>有问题就问</strong>：本课的任何概念没想通（比如"为什么小文件也占一整块""目录项能不能自动增长"），随时抛给我。下一课我们会撞上连续分配的大坑：文件不能超过 4 块、删文件留下空洞（碎片）——然后重构出 <code>inode</code> 来救场。</div>
+
+<footer>
+  <p>文件系统教学工作区 · <a href="../reference/01-存储与文件系统概念地图.html">概念地图</a> · <a href="../reference/02-文件系统术语表.html">术语表</a> · <a href="0001-硬盘到底长什么样.html">第 1 课</a> · <a href="0002-超级块与位图.html">第 2 课</a> · 动手实验在 <code>labs/0003/</code></p>
+</footer>
+
+</body>
+</html>

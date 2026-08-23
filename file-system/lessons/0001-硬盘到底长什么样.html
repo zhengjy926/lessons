@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 1 课 · 硬盘到底长什么样：从第一行代码开始</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0001 · 文件系统教学工作区</p>
+  <h1>硬盘到底长什么样：从第一行代码开始</h1>
+  <p class="sub">先别想"文件"——先回答一个更底层的问题：存储设备是怎么被读写的？这一课你会亲手写出整个课程的第一段代码：模拟磁盘。</p>
+  <p class="meta">预计 20 分钟 · 需要编译运行 · 已同步 <a href="../reference/01-存储与文件系统概念地图.html">概念地图</a> 与 <a href="../reference/02-文件系统术语表.html">术语表</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：学完你会理解"为什么存储必须按块读写"，并亲手写出 <code>disk_read / disk_write</code>——这是所有文件系统的地基。后面每一课都站在这一课的代码之上。你将明白：文件系统要做的第一件事，不是管文件，而是先"搞定和存储设备说话的方式"。</div>
+
+<h2>1 · 从最原始的需求开始：把数据"存下来"</h2>
+
+<p>忘掉"文件"这个词。你的第一个需求朴素得不能再朴素：<strong>把几个字节存下来，以后还能读回来</strong>（比如记住"上次开机到现在跑了多少次"）。</p>
+
+<p>最直接的做法：把存储当成一个巨大的字节数组，想存就写。我们先用一块 <strong>内存</strong> 来扮演硬盘（真实世界它是 SD 卡 / SPI Flash，后面会讲差异）：</p>
+
+<pre><code><span class="cmt">/* v0 —— 最原始的"存储"：一个巨大的字节数组 */</span>
+#define DISK_SIZE (1024 * 1024)        <span class="cmt">/* 1MB 的"硬盘" */</span>
+uint8_t g_disk[DISK_SIZE];
+
+<span class="cmt">/* 存一条消息：直接往数组里写 */</span>
+strcpy((char *)&amp;g_disk[100], "hello");</code></pre>
+
+<p>这能跑。但请盯着它看 10 秒，你会闻到三个问题的味道：</p>
+<ul>
+  <li><strong>怎么记住"哪写了、哪空着"？</strong>——时间一长，你根本不知道哪些字节是自己的、哪些是垃圾。</li>
+  <li><strong>怎么用名字找数据？</strong>——你不想记"存在第 100 字节"，你想叫它 <code>config.dat</code>。</li>
+  <li><strong>这是内存的写法，真实硬件才不这么客气</strong>——这就是下面要讲的关键冲击。</li>
+</ul>
+
+<div class="note"><strong>关键认知</strong>：第 2、3 课会分别解决"记账"和"用名字找"。本课只解决最后一个——因为它是<strong>物理现实</strong>，绕不开。</div>
+
+<h2>2 · 现实冲击：真实存储不能按字节读写</h2>
+
+<p>真实的存储设备（SD 卡、U 盘、Flash、机械硬盘）有一个共同点：<strong>读写的最小单位不是 1 个字节，而是一整块</strong>。</p>
+
+<ul>
+  <li>机械硬盘 / SD 卡：以 <strong>扇区（sector）</strong> 为单位，常见 512B 或 4KB——你要读 3 个字节，也得先把整个扇区读出来。</li>
+  <li>Flash（SPI Flash / 内部 Flash）：有 <strong>页（page）</strong> 和 <strong>擦除块（erase block）</strong>，写入按页、想改写必须先整块擦除。</li>
+  <li>为什么？因为硬件就是这样设计的——寻址、缓存、擦写都以块为单位，按字节随机写既慢又做不到。</li>
+</ul>
+
+<blockquote>
+  <strong>结论</strong>：文件系统（以及它下面的软件）永远以"块"为单位和存储打交道。我们约定一块 = <strong>4096 字节（4KB）</strong>，整块磁盘共 256 块，正好 1MB。
+</blockquote>
+
+<p><strong>类比</strong>：硬盘 = 一个巨大的<strong>储物仓库</strong>，一块 = 一格货架。管理员（文件系统）没法只往货架中间塞半个东西——要么整格放、要么整格拿。这个类比会贯穿整个课程。</p>
+
+<h2>3 · 代码演进：从 v0 到块设备接口（v1 → v2）</h2>
+
+<p>既然读写的最小单位是"块"，我们就别再用"第几字节"这种说法了。把磁盘抽象成"<strong>块的数组</strong>"，只暴露两个操作：<code>disk_read(块号, 缓冲区)</code> 和 <code>disk_write(块号, 缓冲区)</code>。这就是 <strong>块设备层</strong>。</p>
+
+<h3>v1：把"按字节"改成"按块"</h3>
+<pre><code><span class="cmt">/* v1 —— 块设备抽象：只认块号，不认文件 */</span>
+#define MFS_BLOCK_SIZE  4096
+#define MFS_BLOCK_COUNT 256
+uint8_t g_disk[MFS_BLOCK_SIZE * MFS_BLOCK_COUNT];
+
+void disk_write(int blk, const uint8_t *buf) {
+    memcpy(&amp;g_disk[blk * MFS_BLOCK_SIZE], buf, MFS_BLOCK_SIZE);  <span class="cmt">/* 一写就是整块 */</span>
+}
+void disk_read(int blk, uint8_t *buf) {
+    memcpy(buf, &amp;g_disk[blk * MFS_BLOCK_SIZE], MFS_BLOCK_SIZE);
+}</code></pre>
+
+<p>注意这里发生了什么：<strong>调用方（未来的文件系统）再也不需要知道"这是一块内存"</strong>。它只管说"把第 3 块读给我 / 把这块写进去"。将来我们把"内存"换成真实的 SPI Flash 驱动，<code>disk_read/write</code> 的实现换掉，但接口不变——上层代码一行都不用改。这就是<strong>抽象</strong>的意义。</p>
+
+<div class="warn"><strong>新手最容易踩的坑</strong>：以为文件系统 = "往内存/Flash 里写字节"。不是的。文件系统只在块设备接口之上工作，它甚至不知道下面是内存还是芯片。记住这条分界线，后面所有代码都不会乱。</div>
+
+<h3>v2：给磁盘加上"规矩"</h3>
+<p>v1 有个隐患：如果调用方传了个 <code>blk = 999</code>，<code>999 * 4096</code> 就指到数组外面去了——<strong>越界写，会把别的内存写坏</strong>。真实硬件也一样：发个非法地址，轻则读写失败，重则整盘混乱。所以加两道规矩：</p>
+<pre><code><span class="cmt">/* v2 —— 出厂清零 + 边界检查（磁盘要"守规矩"） */</span>
+void disk_erase_all(void) {
+    memset(g_disk, 0, sizeof g_disk);   <span class="cmt">/* 出厂状态：全 0 */</span>
+}
+
+void disk_read(int blk, uint8_t *buf) {
+    <span class="hl">if (blk &lt; 0 || blk &gt;= MFS_BLOCK_COUNT) {</span>  <span class="cmt">/* 越界就报错，绝不写坏别的地方 */</span>
+        printf("out of range block %d (valid 0..%d)\n", blk, MFS_BLOCK_COUNT - 1);
+        return;
+    }
+    memcpy(buf, g_disk + blk * MFS_BLOCK_SIZE, MFS_BLOCK_SIZE);
+}</code></pre>
+
+<div class="note"><strong>设计思想</strong>：这一层的职责只有一个——<strong>安全、忠实地按块读写</strong>。它不需要懂"文件"，但必须保证：不越界、结果可预期、出场状态确定（全 0）。把脏活累活（物理细节、防越界）都在底层挡住，上层（文件系统）才能专心管"记账和组织"。</div>
+
+<h2>4 · 动手：编译运行，亲眼看看"块"</h2>
+<p>完整代码已放在 <code>labs/0001/</code>（<code>disk.h</code> / <code>disk.c</code> / <code>main.c</code>）。<code>main.c</code> 会演示：往第 3 块写一段文字 → 读回验证 → 读一块没写过的（应为全 0）→ 故意越界看拦截 → 打印块的大小。编译运行：</p>
+<pre><code><span class="cmt"># PowerShell：先进入 labs/0001</span>
+cd f:\note\file-system\labs\0001
+
+<span class="cmt"># 编译（gcc 或 clang 都行，这里用 gcc）</span>
+gcc -o mfs1 main.c disk.c
+
+<span class="cmt"># 运行</span>
+.\mfs1.exe</code></pre>
+
+<p>你应该看到类似这样的输出：</p>
+<pre><code>Block 3 read back: Hello, block 3! -- mfs lesson 1
+Block 10 (never written): first byte = 0
+disk_write: out of range block 999 (valid 0..255)
+disk_read : out of range block -1 (valid 0..255)
+block = 4096 bytes, 256 blocks, disk = 1048576 bytes (1.00 MB)</code></pre>
+
+<p><strong>读代码时问自己这三个问题</strong>：</p>
+<ol>
+  <li>为什么"往第 3 块写"，我一次就得准备 4096 字节的缓冲区？——因为 <strong>块的粒度</strong>。</li>
+  <li>为什么"没写过的块"读出来是 0？——因为 <code>disk_erase_all</code> 保证了出厂状态。</li>
+  <li>越界访问被拦下来，对以后的文件系统意味着什么？——意味着上层可以放心大胆地按块号操作，<strong>不用自己查边界</strong>。</li>
+</ol>
+
+<div class="tip"><strong>一个习惯，从现在养成</strong>：把"存储"和"管理存储的软件"分开想。这课你写的是前者（块设备层）；从下一课开始，你写的是后者（文件系统）。分清楚这个界线，后面每段代码都不会迷路。</div>
+
+<h2>5 · 精读推荐（本课的原始资料）</h2>
+<ul>
+  <li><strong>必读</strong>：OSTEP《Operating Systems: Three Easy Pieces》第 37 章 <a href="https://pages.cs.wisc.edu/~remzi/OSTEP/disk.pdf">Hard Disk Drives</a>（PDF，免费）——讲真实磁盘为什么按扇区/块工作，本课"为什么必须按块读写"的权威出处。</li>
+  <li><strong>随时查</strong>：本工作区 <a href="../reference/01-存储与文件系统概念地图.html">概念地图</a> 与 <a href="../reference/02-文件系统术语表.html">术语表</a>——本课的 <code>块</code>、<code>扇区</code>、<code>块设备</code> 都收录在术语表里。</li>
+</ul>
+
+<h2>6 · 小测验（凭记忆回答，再点选项看反馈）</h2>
+<div class="quiz">
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q1</p>
+    <p class="qtext">我们把"硬盘"抽象成按块读写的接口，最根本的原因是？</p>
+    <div class="choices">
+      <button class="choice">A. 让代码写起来更简短</button>
+      <button class="choice">B. 存储只能整块读写</button>
+      <button class="choice">C. 方便用内存来模拟</button>
+      <button class="choice">D. 让文件能按名字查找</button>
+    </div>
+    <p class="feedback">B。真实存储设备（HDD/SD/Flash）读写的最小单位是"块"，不是字节；块设备层就是把这个物理现实包装成稳定接口。</p>
+  </div>
+
+  <div class="question" data-correct="2">
+    <p class="qnum">Q2</p>
+    <p class="qtext">本课模拟磁盘里，一块（block）的大小是多少？</p>
+    <div class="choices">
+      <button class="choice">A. 1 个字节</button>
+      <button class="choice">B. 512 个字节</button>
+      <button class="choice">C. 4096 个字节</button>
+      <button class="choice">D. 1024 个字节</button>
+    </div>
+    <p class="feedback">C。约定一块 = 4096 字节（4KB），共 256 块，整盘 1MB。真实世界常见 512B~4KB。</p>
+  </div>
+
+  <div class="question" data-correct="2">
+    <p class="qnum">Q3</p>
+    <p class="qtext">块设备层（disk_read / disk_write）需要负责管"文件"吗？</p>
+    <div class="choices">
+      <button class="choice">A. 需要，要记文件名</button>
+      <button class="choice">B. 需要，要分数据块</button>
+      <button class="choice">C. 不需要，只管按块读写</button>
+      <button class="choice">D. 需要，要查边界安全</button>
+    </div>
+    <p class="feedback">C。块设备层只认块号、不认文件，职责是"安全忠实地按块读写"；管"文件"是文件系统层的事（下一课起）。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q4</p>
+    <p class="qtext">v2 给 disk_read / disk_write 加"边界检查"，主要目的是？</p>
+    <div class="choices">
+      <button class="choice">A. 防止越界写坏别的块</button>
+      <button class="choice">B. 让磁盘读写速度变快</button>
+      <button class="choice">C. 让程序输出更美观</button>
+      <button class="choice">D. 兼容不同的编译器</button>
+    </div>
+    <p class="feedback">A。越界访问会写到数组/内存外面，把别的数据写坏；在底层拦住它，上层就能放心按块号操作。</p>
+  </div>
+
+</div>
+
+<div class="q-callout note"><strong>有问题就问</strong>：本课的任何概念没想通（比如"为什么不能按字节写"），随时把问题抛给我——我是你的老师，可以陪你把这个模型彻底抠清楚。下一课我们会给磁盘加上"户口本"（超级块）和"记账本"（位图），解决"哪块用了、哪块空着"这个问题。</div>
+
+<footer>
+  <p>文件系统教学工作区 · <a href="../reference/01-存储与文件系统概念地图.html">概念地图</a> · <a href="../reference/02-文件系统术语表.html">术语表</a> · 动手实验在 <code>labs/0001/</code></p>
+</footer>
+
+</body>
+</html>

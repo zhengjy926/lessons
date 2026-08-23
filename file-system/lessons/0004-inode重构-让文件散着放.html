@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 4 课 · inode 重构：让文件"散着放"</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0004 · 文件系统教学工作区</p>
+  <h1>inode 重构：让文件"散着放"</h1>
+  <p class="sub">第 3 课的 mfs 能存文件了，但连续分配埋着三个大坑。这一课我们做一次真正的"重构"：把"数据块列表"从目录项里拿出来，交给 inode。</p>
+  <p class="meta">预计 25 分钟 · 需要编译运行 · 承接 <a href="0003-目录与第一个文件.html">第 3 课</a> · 术语见 <a href="../reference/02-文件系统术语表.html">术语表</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：学完你会亲眼看到一次"设计缺陷 → 重构"的完整过程，并理解 <code>inode</code> 到底解决什么问题。你将明白：FAT 和 ext 系列文件系统，追根溯源都在解决同一个问题——<strong>文件的数据块怎么被找到</strong>。</div>
+
+<h2>1 · 问题：连续分配的三个坑</h2>
+
+<p>第 3 课的 <code>mfs_create</code> 用的是"连续分配"：一个文件占连续几块，目录项里记 <code>first_block</code>。它有三个坑：</p>
+
+<ul>
+  <li><strong>坑 1：文件不能长大</strong>——<code>MFS_MAX_FILE_BLOCKS = 4</code>，超过就拒绝。想在后面加块？不行，块必须连在一起，后面的块可能早被别人占了。</li>
+  <li><strong>坑 2：必须找到"连续"的一串空闲块</strong>——磁盘用久了，空闲块往往东一块西一块。</li>
+  <li><strong>坑 3：删除文件留下"孤块"（碎片）</strong>——删掉中间的 b.txt，块 5 空出来了，但它和别的空闲块不相邻，新文件很可能用不上它。</li>
+</ul>
+
+<p>把它推到"必死"场景：</p>
+
+<pre><code><span class="cmt">/* 现状：块 4 = a.txt，块 5 = b.txt，块 6 = c.txt */</span>
+mfs_delete("b.txt");      <span class="cmt">/* 块 5 空出来，成了孤块 */</span>
+
+<span class="cmt">/* 现在想建一个 2 块的 big.txt：
+ * 空闲块 = 块 5 和块 7（块 6 被 c.txt 占着）
+ * —— 没有 2 个【连续】的空闲块，连续分配直接失败！ */</span></code></pre>
+
+<div class="warn"><strong>结论</strong>：问题出在"目录项里记着 <code>first_block</code>"——它把"一个文件的数据必须连在一起"硬编码进了数据结构。要打破它，就必须把<strong>"数据块列表"从目录项里分离出来</strong>。</div>
+
+<h2>2 · 设计思想：inode = 文件的"身份证"</h2>
+
+<p>思路一句话：<strong>别让目录项记住"数据在哪"，让一个专门的"身份证"来记</strong>。这个身份证就是 <strong>inode（index node，索引节点）</strong>：</p>
+
+<ul>
+  <li><strong>目录项变瘦</strong>：只留 <code>名字 → inode 号</code>。</li>
+  <li><strong>inode 变胖</strong>：记 <code>大小 + 数据块列表</code>（直接索引：一个数组，每个元素是一块）。</li>
+</ul>
+
+<pre><code><span class="cmt">/* 目录项：变瘦了 —— 只留"名字 -> inode 号" */</span>
+struct mfs_dirent {
+    char     name[MFS_NAME_MAX];
+    uint32_t inode;            <span class="cmt">/* inode 号，不再是 first_block */</span>
+    uint8_t  in_use;
+    uint8_t  reserved[3];
+};
+
+<span class="cmt">/* inode：文件的"身份证" —— 大小 + 数据块列表 */</span>
+struct mfs_inode {
+    uint32_t size;                 <span class="cmt">/* 文件大小（字节） */</span>
+    uint32_t nblocks;              <span class="cmt">/* 用了多少块 */</span>
+    uint32_t blocks[MFS_MAX_FILE_BLOCKS]; <span class="cmt">/* 数据块列表（直接索引） */</span>
+    uint8_t  in_use;               <span class="cmt">/* 1 = 该 inode 有效 */</span>
+    uint8_t  reserved[3];
+};</code></pre>
+
+<p>这个小小的分离，换来三个好处：</p>
+<ul>
+  <li><strong>文件可以散着放</strong>——数据块可以是<strong>任意</strong>空闲块，不必连续。</li>
+  <li><strong>文件可以增长</strong>——数据块列表里加一项就行（只要还有空闲块）。</li>
+  <li><strong>孤块能被复用</strong>——删除释放的块，下一个文件随便用。</li>
+</ul>
+
+<p>磁盘布局升级为 v4：</p>
+<table>
+  <thead>
+    <tr><th>块号</th><th>用途</th><th>内容</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>0</td><td>超级块</td><td>魔数、总块数、位图块号、inode 表块号、数据区起点</td></tr>
+    <tr><td>1</td><td>位图</td><td>每块 1 bit：1=已用，0=空闲</td></tr>
+    <tr><td>2</td><td>根目录</td><td>名字 → inode 号（瘦身版）</td></tr>
+    <tr><td>3</td><td><strong>inode 表</strong></td><td>24 个 inode（文件的"身份证"库）</td></tr>
+    <tr><td>4 .. 255</td><td>数据区</td><td>文件正文（任意分散）</td></tr>
+  </tbody>
+</table>
+
+<div class="note"><strong>往真实世界看</strong>：真实文件系统（ext 系列）的 inode 也是这套思路，只是块列表更长——用"间接索引"（一个块专门装一堆块号）来支持超大的文件。本课的 <code>blocks[8]</code> 是它的微缩版。FAT 则走了另一条路（链式：FAT 表记"下一块是谁"），第 7 课对照时再展开。</div>
+
+<h2>3 · 代码演进：把 inode 接进来</h2>
+
+<h3>3a · alloc_blocks：不再要求连续</h3>
+<p>第 3 课的 <code>alloc_contiguous</code> 要"连着找 nblocks 个空闲块"。现在改成"<strong>见到空闲就要</strong>"：</p>
+<pre><code><span class="cmt">/* 分配 nblocks 个【任意】空闲块：不再要求连续！ */</span>
+static int alloc_blocks(uint32_t nblocks, uint32_t *out)
+{
+    int blk, got = 0;
+
+    bitmap_load();
+    for (blk = MFS_DATA_START; blk &lt; MFS_BLOCK_COUNT &amp;&amp; got &lt; (int)nblocks; blk++) {
+        if (!is_used(blk)) {          <span class="cmt">/* 只要空闲就要 */</span>
+            set_used(blk);
+            out[got++] = (uint32_t)blk;
+        }
+    }
+    if (got &lt; (int)nblocks) { ...回滚并返回 -1... }
+    bitmap_save();
+    return 0;
+}</code></pre>
+
+<h3>3b · mfs_create：先拿 inode，再散着放块</h3>
+<pre><code>int mfs_create(const char *name, const uint8_t *data, uint32_t size)
+{
+    ...
+    ino = inode_alloc();               <span class="cmt">/* ① 从 inode 表拿一个空闲身份证 */</span>
+    ...
+    in.size = size;  in.nblocks = nblocks;
+    alloc_blocks(nblocks, in.blocks);  <span class="cmt">/* ② 找任意空闲块（可以 5、7 这样跳着） */</span>
+    write_inode_data(&amp;in, data);       <span class="cmt">/* ③ 按块列表写数据 */</span>
+
+    <span class="hl">in.in_use = 1;</span>                    <span class="cmt">/* ④ 别忘标记有效！否则下次又被当空闲 */</span>
+    g_itab[ino] = in;  itab_save();    <span class="cmt">/* ⑤ inode 落盘 */</span>
+
+    root[slot].inode = ino;            <span class="cmt">/* ⑥ 目录项只记名字 + inode 号 */</span>
+    dir_write(root);
+}</code></pre>
+
+<div class="warn"><strong>本课踩过的真实坑</strong>：第一次写这段代码时忘了 <code>in.in_use = 1</code>，结果每个文件都挤在 inode 0、互相覆盖——因为分配器"以为"inode 一直是空闲的。这行标记有效，是 inode 机制里最容易漏的一笔，也是真实文件系统"inode 位图"存在的意义。我们调试时亲手撞上它，比你背下来记得牢。</div>
+
+<h2>4 · 动手：编译运行，看 big.txt 散着放</h2>
+<p>完整代码在 <code>labs/0004/</code>。编译运行：</p>
+<pre><code><span class="cmt"># PowerShell：先进入 labs/0004</span>
+cd f:\note\file-system\labs\0004
+
+<span class="cmt"># 编译</span>
+gcc -o mfs4 main.c mfs.c disk.c
+
+<span class="cmt"># 运行</span>
+.\mfs4.exe</code></pre>
+
+<p>重点看最后一行的 <strong><code>blocks 5 7</code></strong>：</p>
+<pre><code>mfs_check: ok (magic 0x4d465300, 256 blocks, data starts at 4)
+--- create A, B, C (each 1 block) ---
+mfs_create: 'a.txt' inode 0, blocks 4 (14 bytes)
+mfs_create: 'b.txt' inode 1, blocks 5 (14 bytes)
+mfs_create: 'c.txt' inode 2, blocks 6 (14 bytes)
+root directory:
+  a.txt        inode  0      14 bytes  blocks 4
+  b.txt        inode  1      14 bytes  blocks 5
+  c.txt        inode  2      14 bytes  blocks 6
+--- delete b.txt -> leaves a hole at block 5 ---
+mfs_delete: 'b.txt' freed inode 1 and 1 block(s)
+root directory:
+  a.txt        inode  0      14 bytes  blocks 4
+  c.txt        inode  2      14 bytes  blocks 6
+--- create big.txt (6000 B = 2 blocks) ---
+mfs_create: 'big.txt' inode 1, blocks 5 7 (6000 bytes)
+root directory:
+  a.txt        inode  0      14 bytes  blocks 4
+  <span class="hl">big.txt      inode  1    6000 bytes  blocks 5 7</span>
+  c.txt        inode  2      14 bytes  blocks 6
+--- read big.txt back ---
+first 32 bytes: ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEF</code></pre>
+
+<p><strong>读输出时问自己</strong>：</p>
+<ol>
+  <li><code>big.txt</code> 为什么用 inode 1？——b.txt 删了，inode 1 被回收复用（inode 也要"物尽其用"）。</li>
+  <li>为什么块是 <code>5 7</code> 而不是 <code>5 6</code>？——块 6 被 c.txt 占着，分配器跳过去找了块 7。<strong>第 3 课的连续分配在这里会直接失败</strong>。</li>
+  <li>读回的内容为什么是对的？——inode 里的块列表记住了"数据在哪"，读的时候按列表一块块读，不管散不散。</li>
+</ol>
+
+<h2>5 · 精读推荐（本课的原始资料）</h2>
+<ul>
+  <li><strong>必读</strong>：OSTEP《Operating Systems: Three Easy Pieces》第 40 章 <a href="https://pages.cs.wisc.edu/~remzi/OSTEP/file-implementation.pdf">File System Implementation</a>（PDF，免费）——看它把文件系统拆成 inode + data region + directory 的 "Overall Organization" 部分，你会看到本课的 inode 就是它的微缩版；再读 "The Inode" 一小节，看真实 inode 怎么用直接/间接索引支持大文件。</li>
+  <li><strong>随时查</strong>：本工作区 <a href="../reference/01-存储与文件系统概念地图.html">概念地图</a> 与 <a href="../reference/02-文件系统术语表.html">术语表</a>（inode、FAT）。</li>
+</ul>
+
+<h2>6 · 小测验（凭记忆回答，再点选项看反馈）</h2>
+<div class="quiz">
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q1</p>
+    <p class="qtext">inode 是什么？</p>
+    <div class="choices">
+      <button class="choice">A. 文件名的一个备份</button>
+      <button class="choice">B. 文件的"身份证"：大小和数据块列表</button>
+      <button class="choice">C. 一块用于缓存的数据区</button>
+      <button class="choice">D. 磁盘的启动引导扇区</button>
+    </div>
+    <p class="feedback">B。inode 记录文件的大小、数据块列表等元数据；目录项只留"名字 → inode 号"。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q2</p>
+    <p class="qtext">引入 inode 后，目录项（dirent）里只剩下什么？</p>
+    <div class="choices">
+      <button class="choice">A. 名字和 inode 号</button>
+      <button class="choice">B. 名字和全部数据块</button>
+      <button class="choice">C. 数据块和文件大小</button>
+      <button class="choice">D. 名字和文件大小</button>
+    </div>
+    <p class="feedback">A。数据块列表搬进了 inode，目录项瘦身成"名字 → inode 号"。</p>
+  </div>
+
+  <div class="question" data-correct="2">
+    <p class="qnum">Q3</p>
+    <p class="qtext">有了 inode，文件的数据块可以怎么放？</p>
+    <div class="choices">
+      <button class="choice">A. 必须连续排列</button>
+      <button class="choice">B. 只能用一个块</button>
+      <button class="choice">C. 散在任意空闲块</button>
+      <button class="choice">D. 全部集中在一块</button>
+    </div>
+    <p class="feedback">C。alloc_blocks 见到空闲就要，文件可散在任意块（如 blocks 5 7）。</p>
+  </div>
+
+  <div class="question" data-correct="3">
+    <p class="qnum">Q4</p>
+    <p class="qtext">删掉 b.txt 后留下块 5 的"孤块"，有了 inode 后它还能被新文件用吗？</p>
+    <div class="choices">
+      <button class="choice">A. 永远不能再用了</button>
+      <button class="choice">B. 只能给 a.txt 用</button>
+      <button class="choice">C. 只能给 c.txt 用</button>
+      <button class="choice">D. 能，给新文件用</button>
+    </div>
+    <p class="feedback">D。块 5 被回收进位图，big.txt 就用了它（块 5 和 7）。孤块不再"孤"。</p>
+  </div>
+
+</div>
+
+<div class="q-callout note"><strong>有问题就问</strong>：本课是理解真实文件系统的分水岭——如果 inode 的意义没彻底想通，停下来问我，值得把它抠透。下一课我们给 mfs 加上真正的"文件 API"：<code>open / read / write / close</code> 和读写位置（offset），它会直接长成你熟悉的 <code>fopen/fread/fwrite</code> 和 Zephyr <code>fs_*</code>。</div>
+
+<footer>
+  <p>文件系统教学工作区 · <a href="../reference/01-存储与文件系统概念地图.html">概念地图</a> · <a href="../reference/02-文件系统术语表.html">术语表</a> · <a href="0001-硬盘到底长什么样.html">第 1 课</a> · <a href="0002-超级块与位图.html">第 2 课</a> · <a href="0003-目录与第一个文件.html">第 3 课</a> · 动手实验在 <code>labs/0004/</code></p>
+</footer>
+
+</body>
+</html>

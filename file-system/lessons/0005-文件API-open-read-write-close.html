@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 5 课 · 文件 API：open / read / write / close 与偏移</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0005 · 文件系统教学工作区</p>
+  <h1>文件 API：open / read / write / close 与偏移</h1>
+  <p class="sub">第 4 课我们有了文件。但"整个文件一次读完"太笨了——真实世界是：打开 → 读一点 → 停一停 → 再读 → 写一点 → 关闭。这一课我们把 <code>fopen/fread</code> 的骨架自己写出来。</p>
+  <p class="meta">预计 25 分钟 · 需要编译运行 · 承接 <a href="0004-inode重构-让文件散着放.html">第 4 课</a> · 术语见 <a href="../reference/02-文件系统术语表.html">术语表</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：学完你会亲手写出 <code>mfs_open / mfs_read / mfs_write / mfs_lseek / mfs_close</code>，并理解"文件描述符"到底是什么。你会第一次亲眼看到两个 <code>fd</code> 打开同一文件却互不干扰——这是 <code>fopen</code> 和 Zephyr <code>fs_open</code> 背后同一个机制。</div>
+
+<h2>1 · 问题：一次读整个文件，太"笨"了</h2>
+
+<p>第 4 课的接口是 <code>mfs_read(name, buf, size)</code>——给定名字，<strong>整个文件一次读出</strong>。想想真实用法，这根本不够：</p>
+<ul>
+  <li>配置文件几百行，你只想读其中一段（<strong>随机访问</strong>）。</li>
+  <li>日志要<strong>追加</strong>到文件末尾，而不是重写整个文件。</li>
+  <li>你要一边读一个文件的两个不同位置——比如对比文件头和文件尾。</li>
+  <li>程序里同时开着一堆文件，每个都要记住"我读到哪了"。</li>
+</ul>
+
+<p><strong>仓库类比</strong>：管理员开始接待"借阅者"（应用）。借阅者说"我要读 <code>motor.cfg</code>"，管理员给他一张<strong>借阅卡（fd）</strong>，卡片上写着"在读哪个文件 + 现在读到第几页（offset）"。每次"读一页"，管理员按卡片上的进度取下一页，并把进度往前推。还卡（close）时进度作废。这张借阅卡就是<strong>文件描述符（file descriptor, fd）</strong>。</p>
+
+<div class="note"><strong>关键认知</strong>：之前我们一直用"文件的名字"找数据。但<strong>一次打开</strong>之后，我们不再用名字，而是用 <code>fd</code>——它像一个"正在进行的会话"的把手。名字属于磁盘（目录），会话属于内存（fd 表）。</div>
+
+<h2>2 · 设计思想：fd = inode + offset</h2>
+
+<p>一次打开，需要记住三样东西，这就是 <code>struct mfs_fd</code>：</p>
+<pre><code><span class="cmt">/* 文件描述符：一次打开 = inode（哪个文件）+ offset（读到/写到哪）+ flags */</span>
+struct mfs_fd {
+    uint8_t  in_use;
+    uint8_t  flags;    <span class="cmt">/* 读写模式：MFS_O_READ / MFS_O_WRITE */</span>
+    uint32_t inode;    <span class="cmt">/* inode 号（文件是谁） */</span>
+    uint32_t offset;   <span class="cmt">/* 当前读写位置（字节）—— 核心 */</span>
+};
+
+<span class="cmt">/* fd 表：运行时的一块小数组，不落盘（和真实 OS 一样） */</span>
+static struct mfs_fd g_fds[MFS_MAX_FDS];</code></pre>
+
+<blockquote>
+  最重要的一个认知：<strong>offset 是"一次打开"的属性，不是"文件"的属性。</strong>同一个文件被打开两次，就有两份 offset，互不干扰。这就是为什么你可以同时读一个文件的两个位置。
+</blockquote>
+
+<div class="pipeline">
+  <div class="pipe-stage"><div class="st">mfs_open</div><div class="io">名字 + 模式</div><div class="tool">返回 fd（借阅卡）</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">mfs_read/write</div><div class="io">fd + 缓冲区 + n</div><div class="tool">在 offset 处读写，之后 offset 前进</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">mfs_lseek</div><div class="io">fd + 偏移 + whence</div><div class="tool">把 offset 移到任意位置</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">mfs_close</div><div class="io">fd</div><div class="tool">归还借阅卡</div></div>
+</div>
+
+<h2>3 · 代码演进：把文件 API 接进来</h2>
+
+<h3>3a · mfs_open()：发一张借阅卡</h3>
+<pre><code><span class="cmt">/* 打开：按名字找到 inode，分配一个空闲 fd，offset 从 0 开始 */</span>
+int mfs_open(const char *name, uint32_t flags)
+{
+    dir_read(root);
+    <span class="cmt">/* ① 在目录里按名字找到目录项 */</span>
+    for (i = 0; i &lt; MFS_MAX_FILES; i++)
+        if (root[i].in_use &amp;&amp; strcmp(root[i].name, name) == 0) { idx = i; break; }
+    if (idx &lt; 0) return -1;
+
+    <span class="cmt">/* ② 找一个空闲 fd */</span>
+    for (i = 0; i &lt; MFS_MAX_FDS; i++)
+        if (!g_fds[i].in_use) { fd = i; break; }
+
+    g_fds[fd].in_use  = 1;
+    g_fds[fd].flags   = (uint8_t)flags;
+    g_fds[fd].inode   = root[idx].inode;
+    <span class="hl">g_fds[fd].offset  = 0;</span>   <span class="cmt">/* 每次打开都从文件头开始 */</span>
+    return fd;
+}</code></pre>
+
+<h3>3b · mfs_read()：从 offset 读，读完整前进</h3>
+<pre><code><span class="cmt">/* 从当前 offset 读 n 字节；读完 offset 前进 */</span>
+int mfs_read(int fd, uint8_t *buf, uint32_t n)
+{
+    in = fd_inode(fd);
+    if (g_fds[fd].offset &gt;= in.size) return 0;   <span class="cmt">/* 已在文件尾 */</span>
+    if (n &gt; in.size - g_fds[fd].offset) n = in.size - g_fds[fd].offset;
+
+    while (got &lt; n) {
+        pos = g_fds[fd].offset + got;            <span class="cmt">/* 从 offset 开始算 */</span>
+        blk_idx = pos / MFS_BLOCK_SIZE;          <span class="cmt">/* 跨块就换一块读 */</span>
+        in_block = pos % MFS_BLOCK_SIZE;
+        disk_read(in.blocks[blk_idx], blkbuf);
+        memcpy(buf + got, blkbuf + in_block, len);
+        got += len;
+    }
+    <span class="hl">g_fds[fd].offset += got;</span>   <span class="cmt">/* 关键：读完，offset 前进 */</span>
+    return (int)got;
+}</code></pre>
+
+<h3>3c · mfs_write()：往 offset 写，块不够就"现场"分配</h3>
+<pre><code><span class="cmt">/* 从当前 offset 写 n 字节；块不够就分配新块；文件可能变长 */</span>
+int mfs_write(int fd, const uint8_t *buf, uint32_t n)
+{
+    while (written &lt; n) {
+        pos = g_fds[fd].offset + written;
+
+        <span class="cmt">/* 需要新块：当前块数不够，就分配一块并追加到块列表 */</span>
+        <span class="hl">if (pos / MFS_BLOCK_SIZE &gt;= in.nblocks) {</span>
+            alloc_blocks(1, &amp;in.blocks[in.nblocks]);  <span class="cmt">/* 追加新块 */</span>
+            in.nblocks++;
+        }
+
+        disk_read(in.blocks[blk_idx], blkbuf);   <span class="cmt">/* 读-改-写 */</span>
+        memcpy(blkbuf + in_block, buf + written, len);
+        disk_write(in.blocks[blk_idx], blkbuf);
+
+        written += len;
+        if (pos + len &gt; in.size) in.size = pos + len;  <span class="cmt">/* 文件变长 */</span>
+    }
+    g_fds[fd].offset += written;
+    return (int)written;
+}</code></pre>
+
+<div class="note"><strong>设计思想</strong>：写入不再是"创建时就定死内容"（第 3 课的 <code>mfs_create</code>），而是"<strong>任何时刻在任意位置追加/覆盖</strong>"。这靠 inode 的块列表是可变的——这正是第 4 课重构的回报：文件能<strong>增长</strong>了。真实系统中，这就是 <code>write()</code> 系统调用的工作。</div>
+
+<h2>4 · 动手：编译运行，看借阅卡怎么用</h2>
+<p>完整代码在 <code>labs/0005/</code>。编译运行：</p>
+<pre><code><span class="cmt"># PowerShell：先进入 labs/0005</span>
+cd f:\note\file-system\labs\0005
+
+<span class="cmt"># 编译</span>
+gcc -o mfs5 main.c mfs.c disk.c
+
+<span class="cmt"># 运行</span>
+.\mfs5.exe</code></pre>
+
+<p>重点看"两个 fd 独立偏移"和"跨块追加"两段：</p>
+<pre><code>mfs_create: 'hello.txt' inode 0, blocks 4 (36 bytes)
+=== open + sequential read ===
+mfs_open: 'hello.txt' -> fd 0 (inode 0)
+read1(10): 0123456789
+read2(10): ABCDEFGHIJ
+=== lseek back to 0 ===
+mfs_lseek: fd 0 -> offset 0
+read3(5): 01234
+=== two fds, independent offsets ===
+mfs_open: 'hello.txt' -> fd 1 (inode 0)
+mfs_lseek: fd 0 -> offset 4
+mfs_lseek: fd 1 -> offset 20
+fd 0 offset 4 : 4567
+fd 1 offset 20: KLMN
+mfs_close: fd 0 closed
+mfs_close: fd 1 closed
+=== write: append small tail ===
+mfs_open: 'hello.txt' -> fd 0 (inode 0)
+mfs_lseek: fd 0 -> offset 36
+appended 5 bytes
+whole file now: 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-tail
+=== write: big append crossing a block boundary ===
+mfs_open: 'hello.txt' -> fd 0 (inode 0)
+mfs_lseek: fd 0 -> offset 41
+appended 5000 bytes -> file now spans 2 blocks
+mfs_lseek: fd 0 -> offset 5031
+last 10 bytes: yzabcdefgh
+mfs_close: fd 0 closed
+root directory:
+  hello.txt    inode  0    5041 bytes  blocks 4 5</code></pre>
+
+<p><strong>读输出时问自己</strong>：</p>
+<ol>
+  <li>为什么 <code>read2</code> 读到 <code>ABCDEFGHIJ</code> 而不是又从 <code>01234</code> 开始？——<code>offset</code> 在第一次读后前进到了 10。</li>
+  <li>fd 0 在 offset 4 读、fd 1 在 offset 20 读，为什么互不干扰？——两个 fd 各自存着自己的 offset。</li>
+  <li>追加 5000 字节后，文件从 1 块变成 2 块（<code>blocks 4 5</code>）——第 5 块是在 <code>write</code> 过程中<strong>现场分配</strong>的，这就是"文件能增长"。</li>
+</ol>
+
+<h2>5 · 精读推荐（本课的原始资料）</h2>
+<ul>
+  <li><strong>必读</strong>：OSTEP《Operating Systems: Three Easy Pieces》第 39 章 <a href="https://pages.cs.wisc.edu/~remzi/OSTEP/file-intro.pdf">Files and Directories</a>（PDF，免费）——里面的 "Creating Files"/"Reading and Writing" 小节，正是 open/read/write/lseek/close 这套系统调用的权威讲解，本课就是它的微缩版。</li>
+  <li><strong>对号入座</strong>：Zephyr 官方 <a href="https://docs.zephyrproject.org/latest/services/storage/file_system/index.html">File System 文档</a>——你会看到 <code>fs_open / fs_read / fs_write / fs_lseek / fs_close</code>，和本课的 mfs 一一对应。到第 7 课我们会在真实 Zephyr 里用它。</li>
+</ul>
+
+<h2>6 · 小测验（凭记忆回答，再点选项看反馈）</h2>
+<div class="quiz">
+
+  <div class="question" data-correct="1">
+    <p class="qnum">Q1</p>
+    <p class="qtext">文件描述符（fd）背后主要记录了什么？</p>
+    <div class="choices">
+      <button class="choice">A. 文件名和磁盘转速</button>
+      <button class="choice">B. inode 号和当前偏移</button>
+      <button class="choice">C. 位图和超级块</button>
+      <button class="choice">D. 文件的所有数据块</button>
+    </div>
+    <p class="feedback">B。fd = inode（哪个文件）+ offset（读到哪）+ flags（模式）。</p>
+  </div>
+
+  <div class="question" data-correct="2">
+    <p class="qnum">Q2</p>
+    <p class="qtext">offset（偏移）是谁的属性？</p>
+    <div class="choices">
+      <button class="choice">A. 文件的属性</button>
+      <button class="choice">B. 磁盘的属性</button>
+      <button class="choice">C. 一次打开的属性</button>
+      <button class="choice">D. 目录的属性</button>
+    </div>
+    <p class="feedback">C。offset 属于"这一次打开"（fd），不属于文件本身。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q3</p>
+    <p class="qtext">同一个文件打开两次（两个 fd），各自读的位置会互相影响吗？</p>
+    <div class="choices">
+      <button class="choice">A. 不会，各有各的 offset</button>
+      <button class="choice">B. 会，共享同一个 offset</button>
+      <button class="choice">C. 会，后开的覆盖先开的</button>
+      <button class="choice">D. 不会，但只能一个读</button>
+    </div>
+    <p class="feedback">A。两个 fd 各存各的 offset，互不干扰——demo 里 fd0 读 offset 4、fd1 读 offset 20。</p>
+  </div>
+
+  <div class="question" data-correct="3">
+    <p class="qnum">Q4</p>
+    <p class="qtext">mfs_write 往文件尾追加时，如果块不够了会怎样？</p>
+    <div class="choices">
+      <button class="choice">A. 直接报错放弃</button>
+      <button class="choice">B. 覆盖前面的数据</button>
+      <button class="choice">C. 把文件直接截断</button>
+      <button class="choice">D. 分配新块并追加</button>
+    </div>
+    <p class="feedback">D。写的过程遇到块不够就现场 alloc_blocks 追加新块，文件随之增长。</p>
+  </div>
+
+</div>
+
+<div class="q-callout note"><strong>有问题就问</strong>：本课的任何概念没想通（比如"为什么 fd 表不落盘""offset 和文件大小有什么关系"），随时抛给我。下一课是本课程最硬核的一课：<strong>掉电一致性</strong>——如果写到一半断电，文件系统会不会坏？怎么修？它直接通向 LittleFS 为什么被设计成那样。</div>
+
+<footer>
+  <p>文件系统教学工作区 · <a href="../reference/01-存储与文件系统概念地图.html">概念地图</a> · <a href="../reference/02-文件系统术语表.html">术语表</a> · <a href="0001-硬盘到底长什么样.html">第 1 课</a> · <a href="0004-inode重构-让文件散着放.html">第 4 课</a> · 动手实验在 <code>labs/0005/</code></p>
+</footer>
+
+</body>
+</html>

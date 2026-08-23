@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>参考 02 · 文件系统术语表</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Reference · 参考文档</p>
+  <h1>文件系统术语表</h1>
+  <p class="sub">本工作区的规范用语：所有课程与记录统一用这些术语。定义会随理解加深而修订。</p>
+  <p class="meta">配套课程：<a href="../lessons/0001-硬盘到底长什么样.html">第 1 课 · 硬盘到底长什么样</a> · 概念地图：<a href="01-存储与文件系统概念地图.html">01 概念地图</a></p>
+</header>
+
+<h2>核心概念</h2>
+
+<p><strong>块（block）</strong>：
+存储设备读写的最小单位（本课程为 4KB）。一次读写一整块，不能只碰块中间 1 个字节。
+<em>避免说</em>：格子、单元
+
+<p><strong>扇区（sector）</strong>：
+磁盘（HDD / SD 卡）硬件层的块，常见 512B 或 4KB。文件系统通常把"逻辑块"建在扇区之上。
+<em>避免说</em>：格
+
+<p><strong>块设备（block device）</strong>：
+把"整块读写"包装成的稳定接口（本课程即 <code>disk_read/disk_write</code>）。只认块号，不认文件。
+<em>避免说</em>：底层驱动、存储芯片
+
+<p><strong>文件（file）</strong>：
+一串有名字的字节。持久存储里"文件"就是"名字 + 内容在哪些块 + 多大"。
+<em>避免说</em>：数据包、记录
+
+<p><strong>目录（directory）</strong>：
+一个特殊的"文件"，里面是一张表：<code>名字 → 文件在哪</code>。文件系统通过它实现"用名字找文件"。
+<em>避免说</em>：文件夹、列表
+
+<p><strong>超级块（superblock）</strong>：
+文件系统的"户口本"，放在磁盘开头，描述整盘布局：魔数、块数、位图/根目录在哪。格式化（<code>mkfs</code>）时写入。
+<em>避免说</em>：头部、配置块
+
+<p><strong>位图（bitmap）</strong>：
+一张"哪些块被用了"的记账表：一个 bit 对应一块，1=已用、0=空闲。分配新块就查它。
+<em>避免说</em>：占用表、标记数组
+
+<p><strong>inode</strong>：
+"索引节点"的缩写。每个文件的"身份证"：记录大小、属于谁、数据块在哪（直接/间接索引）。第 4 课重构的产物。
+<em>避免说</em>：文件信息、属性
+
+<p><strong>FAT（File Allocation Table）</strong>：
+文件分配表，FATFS / 老式 U 盘的分配方式：一张"下一块是谁"的链表。兼容 PC 但无掉电保护。
+<em>避免说</em>：链表文件系统
+
+<p><strong>挂载（mount）</strong>：
+把一块存储设备上的文件系统"接入"可用的命名空间，之后才能用路径访问它。反操作是卸载（unmount）。
+<em>避免说</em>：启动文件系统
+
+<p><strong>格式化（format / mkfs）</strong>：
+在一块空/旧的存储上初始化文件系统结构：写超级块、清空位图、建根目录。数据通常会丢。
+<em>避免说</em>：重装、初始化磁盘
+
+<h2>嵌入式与可靠性</h2>
+
+<p><strong>擦除块（erase block）</strong>：
+Flash 的特性：只能把 1 写成 0，要把 0 变回 1 必须"整块擦除"。擦除粒度通常远大于读写粒度。
+<em>避免说</em>：重置块
+
+<p><strong>磨损（wear）</strong>：
+Flash 每块擦写次数有限（约 1 万~10 万次），写满/擦坏的区域会失效。磨损均衡（wear leveling）就是尽量让各块用得一样多。
+<em>避免说</em>：寿命、老化
+
+<p><strong>崩溃一致性（crash consistency）</strong>：
+断电/崩溃后文件系统仍保持一致、不损坏的性质。靠日志（journal）或写时复制（COW）实现。
+<em>避免说</em>：掉电保护、容错
+
+<p><strong>写时复制（copy-on-write, COW）</strong>：
+不原地覆盖旧数据，而是写到新块、改好指针后再切换。LittleFS 用它的方式做掉电安全。
+<em>避免说</em>：备份写入
+
+<p><strong>文件描述符（file descriptor, fd）</strong>：
+"一次打开的文件"的句柄：背后是 inode + 当前读写位置（offset）。多个打开互不干扰。
+<em>避免说</em>：文件句柄、指针
+
+<p><strong>偏移（offset）</strong>：
+一次打开的文件里，当前读到/写到的位置（距文件头多少字节）。read/write 都会移动它。
+<em>避免说</em>：游标、指针
+
+<footer>
+  <p>文件系统教学工作区 · <a href="01-存储与文件系统概念地图.html">概念地图</a> · <a href="../lessons/0001-硬盘到底长什么样.html">第 1 课</a></p>
+</footer>
+
+</body>
+</html>

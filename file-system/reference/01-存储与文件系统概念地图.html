@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>参考 01 · 存储与文件系统概念地图</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Reference · 参考文档</p>
+  <h1>存储与文件系统概念地图</h1>
+  <p class="sub">整个文件系统世界的"一张图"：三层抽象、mfs 代码演进路线、课程地图。随时回来查。</p>
+  <p class="meta">配套课程：<a href="../lessons/0001-硬盘到底长什么样.html">第 1 课 · 硬盘到底长什么样</a> · 术语对照：<a href="02-文件系统术语表.html">术语表</a></p>
+</header>
+
+<h2>一句话本质</h2>
+<blockquote>
+  文件系统 = 给"一块只会按块读写的存储设备"加上<strong>记账与组织</strong>，让你能<strong>用名字</strong>存取数据，而不必记"数据存在哪几块"。本课程通过从零手写迷你文件系统 <code>mfs</code> 来真正搞懂它。
+</blockquote>
+
+<h2>三层抽象（本课程的地基）</h2>
+<div class="pipeline">
+  <div class="pipe-stage">
+    <div class="st">应用层</div>
+    <div class="io">open/read/write(名字)</div>
+    <div class="tool">要"用名字存数据"</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">文件系统</div>
+    <div class="io">文件 / 目录 / 记账</div>
+    <div class="tool">mfs 要写的主体</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">块设备层</div>
+    <div class="io">disk_read / disk_write</div>
+    <div class="tool">只认"块号"，不认文件</div>
+  </div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage">
+    <div class="st">物理存储</div>
+    <div class="io">SD 卡 / SPI Flash / 内存</div>
+    <div class="tool">一块 = 4KB</div>
+  </div>
+</div>
+<ul>
+  <li><strong>物理存储</strong>：真实硬件（SD 卡、Flash）<strong>只能整块读写</strong>，且 Flash 还有擦除块、磨损、掉电等脾气（第 2 课）。</li>
+  <li><strong>块设备层</strong>：把"整块读写"包装成一个稳定的接口 <code>disk_read/write</code>。它<strong>不认识文件</strong>，只认识块号。上层不关心底层是内存还是真芯片。</li>
+  <li><strong>文件系统</strong>：<code>mfs</code> 要写的主体——负责记账（哪块用了/空了）、把文件拆块、目录组织、挂载格式化。</li>
+  <li><strong>应用层</strong>：你最终用的 API（<code>fs_open/fs_read</code> 等，对应第 5 课 / Zephyr <code>fs_*</code>）。</li>
+</ul>
+
+<h2>mfs 代码演进路线（课程主线）</h2>
+<div class="pipeline">
+  <div class="pipe-stage"><div class="st">v0 裸数组</div><div class="io">把磁盘当大字节数组</div><div class="tool">第 1 课起点</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">v1 块设备</div><div class="io">disk_read/write</div><div class="tool">第 1 课成果</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">v2 记账</div><div class="io">超级块 + 位图</div><div class="tool">第 2 课</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">v3 文件</div><div class="io">目录 + 第一个文件</div><div class="tool">第 3 课</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">v4 inode</div><div class="io">分配策略重构</div><div class="tool">第 4 课</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">v5 API</div><div class="io">open/read/write/close</div><div class="tool">第 5 课</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">v6 一致性</div><div class="io">掉电修复</div><div class="tool">第 6 课</div></div>
+</div>
+
+<h2>课程地图（对照真实系统）</h2>
+<table>
+  <thead>
+    <tr><th>课</th><th>mfs 演进到哪一步</th><th>核心设计思想</th><th>对应真实世界</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>1</td><td>模拟磁盘 / 块设备</td><td>存储只能整块读写 → 抽象块设备</td><td>SD 卡 / SPI Flash</td></tr>
+    <tr><td>2</td><td>超级块 + 位图（记账）</td><td>要记账：哪些块用了、哪些空着</td><td>mkfs / 格式化</td></tr>
+    <tr><td>3</td><td>目录 + 第一个文件</td><td>文件=名字+字节串；目录=名字清单</td><td>最朴素的文件系统</td></tr>
+    <tr><td>4</td><td>inode 重构（分配策略）</td><td>连续→索引；碎片与文件增长</td><td>FAT 表 / inode</td></tr>
+    <tr><td>5</td><td>文件 API + 偏移</td><td>打开=一个读写进度（fd+offset）</td><td>POSIX / Zephyr <code>fs_*</code></td></tr>
+    <tr><td>6</td><td>掉电一致性</td><td>断电不坏文件；日志 / COW</td><td>LittleFS</td></tr>
+    <tr><td>7</td><td>对照真实系统</td><td>mfs 零件 ↔ FATFS/LittleFS/Zephyr</td><td>Zephyr 挂载 LittleFS</td></tr>
+    <tr><td>8</td><td>实战：日志 / 配置存储</td><td>把原理落成可用功能</td><td>STM32 工程</td></tr>
+  </tbody>
+</table>
+
+<h2>贯穿全程的类比</h2>
+<blockquote>
+  硬盘 = 一个巨大的<strong>储物仓库</strong>；一块 = 一格货架；文件系统 = <strong>仓库管理员</strong>，负责记录"哪格放了谁的东西、每件东西占哪几格、哪些格空着"。本课程就是一步步把这位管理员写出来。
+</blockquote>
+
+<footer>
+  <p>文件系统教学工作区 · <a href="02-文件系统术语表.html">术语表</a> · <a href="../lessons/0001-硬盘到底长什么样.html">第 1 课</a></p>
+</footer>
+
+</body>
+</html>

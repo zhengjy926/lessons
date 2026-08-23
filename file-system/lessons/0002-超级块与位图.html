@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 2 课 · 给磁盘上户口、记账：超级块与位图</title>
+<link rel="stylesheet" href="../assets/course.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+
+<header class="course-head">
+  <p class="kicker">Lesson 0002 · 文件系统教学工作区</p>
+  <h1>给磁盘上户口、记账：超级块与位图</h1>
+  <p class="sub">第 1 课我们学会了"和磁盘说话"（按块读写）。但磁盘上哪些块被用了、哪些空着？没人知道。这一课我们写出文件系统的第一份"账本"。</p>
+  <p class="meta">预计 20 分钟 · 需要编译运行 · 承接 <a href="0001-硬盘到底长什么样.html">第 1 课</a> · 术语见 <a href="../reference/02-文件系统术语表.html">术语表</a></p>
+</header>
+
+<div class="tip"><strong>本课的战利品</strong>：学完你会亲手写出 <code>mfs_format()</code>（格式化）和 <code>mfs_alloc_block()</code>（分配块）——这是文件系统真正的第一段"管理代码"。你将看到：文件系统上岗的第一件事不是"存文件"，而是先<strong>盘点整块磁盘</strong>。</div>
+
+<h2>1 · 问题：磁盘上哪些块被用了？</h2>
+
+<p>第 1 课结束，你手里有一块能安全按块读写的磁盘（<code>disk_read/write</code>）。但如果你只是"想存就写"，马上会撞上两个麻烦：</p>
+<ul>
+  <li><strong>可能覆盖别人的数据</strong>——你随手往第 100 块写，说不定那正是上次存的配置，直接没了。</li>
+  <li><strong>不知道哪里有空位</strong>——想找个空块放新数据，只能碰运气。</li>
+</ul>
+
+<div class="note"><strong>关键认知</strong>：第 1 课解决的是"怎么和磁盘说话"（底层），本课解决的是"怎么记住磁盘的状态"（第一层管理）。这也是第 1 课结尾留下的问题——"怎么记账"。</div>
+
+<p><strong>仓库类比</strong>：仓库（磁盘）有货架（块），但还没有管理员。管理员（文件系统）上岗第一件事绝不是搬货，而是<strong>盘点</strong>：哪格放了东西、哪格空着。本课我们就把这位"盘点员"写出来。</p>
+
+<h2>2 · 设计思想：户口本 + 记账本</h2>
+
+<p>要让磁盘"可管理"，需要两样东西：</p>
+<ul>
+  <li><strong>超级块（superblock）—— 户口本</strong>：整盘的身份信息。我们用它回答"这是一块 mfs 盘吗？总共有多少块？数据从哪开始？"</li>
+  <li><strong>位图（bitmap）—— 记账本</strong>：每块一个 bit，<code>1 = 已用</code>，<code>0 = 空闲</code>。256 块只占 32 字节，省得不能再省。</li>
+</ul>
+
+<p>磁盘布局是<strong>我们说了算</strong>的约定（真实文件系统各有各的约定，但思路一样）：</p>
+
+<table>
+  <thead>
+    <tr><th>块号</th><th>用途</th><th>内容</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>0</td><td>超级块（户口本）</td><td>魔数 magic、总块数、位图块号、数据区起点</td></tr>
+    <tr><td>1</td><td>位图（记账本）</td><td>每块 1 bit：1=已用，0=空闲（32 字节）</td></tr>
+    <tr><td>2 .. 255</td><td>数据区</td><td>之后放文件内容（第 3 课）</td></tr>
+  </tbody>
+</table>
+
+<div class="pipeline">
+  <div class="pipe-stage"><div class="st">块 0</div><div class="io">超级块</div><div class="tool">户口本</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">块 1</div><div class="io">位图</div><div class="tool">记账本</div></div>
+  <div class="pipe-arrow">→</div>
+  <div class="pipe-stage"><div class="st">块 2..255</div><div class="io">数据区</div><div class="tool">放文件</div></div>
+</div>
+
+<h2>3 · 代码演进：mfs 的第一段管理代码</h2>
+
+<h3>3a · 定义布局与结构（mfs.h）</h3>
+<pre><code><span class="cmt">/* mfs.h —— 磁盘布局约定 */</span>
+#define MFS_SUPER_BLOCK  0
+#define MFS_BITMAP_BLOCK 1
+#define MFS_DATA_START   2
+
+#define MFS_MAGIC 0x4D465300u            <span class="cmt">/* "MFS\0"，识别 mfs 盘 */</span>
+
+<span class="cmt">/* 超级块结构（存在块 0 的开头） */</span>
+struct mfs_superblock {
+    uint32_t magic;        <span class="cmt">/* 魔数 */</span>
+    uint32_t block_count;  <span class="cmt">/* 总块数 */</span>
+    uint32_t bitmap_block; <span class="cmt">/* 位图所在块 */</span>
+    uint32_t data_start;   <span class="cmt">/* 数据区起始块 */</span>
+};</code></pre>
+
+<h3>3b · mfs_format()：上岗第一件事——把盘变成"mfs 盘"</h3>
+<pre><code><span class="cmt">/* 格式化：把一张空白磁盘变成"mfs 盘" */</span>
+int mfs_format(void)
+{
+    struct mfs_superblock sb;
+    uint8_t buf[MFS_BLOCK_SIZE];
+    int i;
+
+    disk_erase_all();                    <span class="cmt">/* 1. 整盘清零（出厂状态） */</span>
+
+    memset(&amp;sb, 0, sizeof sb);           <span class="cmt">/* 2. 填户口本 */</span>
+    sb.magic        = MFS_MAGIC;
+    sb.block_count  = MFS_BLOCK_COUNT;
+    sb.bitmap_block = MFS_BITMAP_BLOCK;
+    sb.data_start   = MFS_DATA_START;
+    <span class="hl">memset(buf, 0, sizeof buf);</span>      <span class="cmt">/* 3. 户口本只有 16 字节，要补成整块 */</span>
+    <span class="hl">memcpy(buf, &amp;sb, sizeof sb);</span>
+    disk_write(MFS_SUPER_BLOCK, buf);
+
+    memset(g_bitmap, 0, sizeof g_bitmap); <span class="cmt">/* 4. 清空记账本：全部空闲 */</span>
+
+    for (i = 0; i &lt; MFS_DATA_START; i++)  <span class="cmt">/* 5. 块 0、1 已被占用，标为已用 */</span>
+        g_bitmap[i / 8] |= (uint8_t)(1u &lt;&lt; (i % 8));
+    bitmap_save();
+
+    return 0;
+}</code></pre>
+
+<div class="warn"><strong>第 1 课的知识在这里第一次"咬人"</strong>：超级块结构只有 16 字节，但 <code>disk_write</code> 一次写一整块（4096 字节）。如果直接传 <code>&amp;sb</code>，就会从结构体后面越界读 4080 字节！所以必须：准备一整块缓冲区 → 先清零 → 把 16 字节拷进去 → 再整块写。这就是"块粒度"在真实代码里的代价，也是真实文件系统都要处理的事。</div>
+
+<h3>3c · mfs_alloc_block()：用记账本分配块</h3>
+<pre><code><span class="cmt">/* 分配一块：在记账本里找第一个空闲块，标记为已用 */</span>
+int mfs_alloc_block(void)
+{
+    int blk;
+
+    bitmap_load();                       <span class="cmt">/* 把记账本从磁盘读进内存 */</span>
+
+    for (blk = MFS_DATA_START; blk &lt; MFS_BLOCK_COUNT; blk++) {
+        if ((g_bitmap[blk / 8] &amp; (1u &lt;&lt; (blk % 8))) == 0) {  <span class="cmt">/* 找到空闲 */</span>
+            g_bitmap[blk / 8] |= (1u &lt;&lt; (blk % 8));           <span class="cmt">/* 标为已用 */</span>
+            bitmap_save();               <span class="cmt">/* 写回磁盘 */</span>
+            return blk;
+        }
+    }
+    return -1;                           <span class="cmt">/* 满了：没有空闲块了 */</span>
+}</code></pre>
+
+<div class="note"><strong>设计思想</strong>：分配 = <strong>在记账本里找 0、改成 1、落盘</strong>；释放 = <strong>改回 0、落盘</strong>。位图让"磁盘用了多少"这件事变成 O(1) 查表 + 一次遍历。它牺牲了一点点空间（32 字节），换来了"永远知道每块状态"的确定性——这是文件系统所有后续功能的地基。</div>
+
+<h2>4 · 动手：编译运行，看记账本变来变去</h2>
+<p>完整代码在 <code>labs/0002/</code>（<code>disk.h/c</code> 复用第 1 课，新增 <code>mfs.h/c</code> 和 <code>main.c</code>）。<code>main.c</code> 演示：格式化 → 分配 3 块 → 释放 1 块 → 再格式化。编译运行：</p>
+<pre><code><span class="cmt"># PowerShell：先进入 labs/0002</span>
+cd f:\note\file-system\labs\0002
+
+<span class="cmt"># 编译</span>
+gcc -o mfs2 main.c mfs.c disk.c
+
+<span class="cmt"># 运行</span>
+.\mfs2.exe</code></pre>
+
+<p>你应该看到类似这样的输出：</p>
+<pre><code>mfs_check: ok (magic 0x4d465300, 256 blocks, data starts at 2)
+--- after format ---
+bitmap (blocks 0..31): 11000000000000000000000000000000
+--- allocate 3 blocks ---
+allocated: 2 3 4
+bitmap (blocks 0..31): 11111000000000000000000000000000
+--- free block 3 ---
+bitmap (blocks 0..31): 11101000000000000000000000000000
+--- format again: everything back to empty ---
+bitmap (blocks 0..31): 11000000000000000000000000000000</code></pre>
+
+<p><strong>读代码时问自己</strong>：</p>
+<ol>
+  <li>为什么格式化后位图是 <code>11</code> 开头？——块 0、1 是户口本和记账本自己，当然算"已用"。</li>
+  <li>分配后 <code>11111</code>——3 块数据（2、3、4）被占了，和前面的 <code>11</code> 连成一串。</li>
+  <li>释放块 3 后为什么是 <code>11101</code>？——中间空了一块（块 3），这就是"碎片"的雏形（第 4 课会专门讲它）。</li>
+</ol>
+
+<h2>5 · 精读推荐（本课的原始资料）</h2>
+<ul>
+  <li><strong>必读</strong>：OSTEP《Operating Systems: Three Easy Pieces》第 40 章 <a href="https://pages.cs.wisc.edu/~remzi/OSTEP/file-implementation.pdf">File System Implementation</a>（PDF，免费）——官方把文件系统拆成 superblock + inode + data bitmap + data region 四块，本课的超级块和位图就是其中的两块。读它的 "Overall Organization" 一小节就够。</li>
+  <li><strong>随时查</strong>：本工作区 <a href="../reference/01-存储与文件系统概念地图.html">概念地图</a>（mfs 演进路线）与 <a href="../reference/02-文件系统术语表.html">术语表</a>（超级块、位图、格式化）。</li>
+</ul>
+
+<h2>6 · 小测验（凭记忆回答，再点选项看反馈）</h2>
+<div class="quiz">
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q1</p>
+    <p class="qtext">位图（bitmap）的作用是什么？</p>
+    <div class="choices">
+      <button class="choice">A. 记录每块是否已用</button>
+      <button class="choice">B. 保存文件的名字</button>
+      <button class="choice">C. 存储文件的正文</button>
+      <button class="choice">D. 记录磁盘的转速</button>
+    </div>
+    <p class="feedback">A。每块一个 bit：1=已用、0=空闲。分配/释放块就是改它。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q2</p>
+    <p class="qtext">超级块（superblock）放在磁盘哪一块？</p>
+    <div class="choices">
+      <button class="choice">A. 第 1 块（块 0）</button>
+      <button class="choice">B. 最后一块</button>
+      <button class="choice">C. 数据区中间</button>
+      <button class="choice">D. 每块都有备份</button>
+    </div>
+    <p class="feedback">A。约定放块 0，这是整盘的"户口本"。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q3</p>
+    <p class="qtext">mfs_format() 之后，位图里块 0、1 的状态是？</p>
+    <div class="choices">
+      <button class="choice">A. 标记为已用</button>
+      <button class="choice">B. 保持空闲</button>
+      <button class="choice">C. 标记为损坏</button>
+      <button class="choice">D. 无所谓状态</button>
+    </div>
+    <p class="feedback">A。块 0、1 是超级块和位图自己，属于"元数据"，当然要标记为已用。</p>
+  </div>
+
+  <div class="question" data-correct="0">
+    <p class="qnum">Q4</p>
+    <p class="qtext">为什么写 16 字节的超级块也要准备一整块 4096 字节缓冲区？</p>
+    <div class="choices">
+      <button class="choice">A. 磁盘按整块读写</button>
+      <button class="choice">B. 为了读写更快速</button>
+      <button class="choice">C. 防止数据被加密</button>
+      <button class="choice">D. 让代码更复杂</button>
+    </div>
+    <p class="feedback">A。第 1 课的"块粒度"：没有"写半块"这回事，多出来的字节必须显式清零。</p>
+  </div>
+
+</div>
+
+<div class="q-callout note"><strong>有问题就问</strong>：本课的任何概念没想通（比如"为什么格式化会丢数据""位图为什么要读进内存再写回"），随时抛给我。下一课我们让这块盘真正"存下第一个文件"——目录 + 文件，解决"用名字找数据"。</div>
+
+<footer>
+  <p>文件系统教学工作区 · <a href="../reference/01-存储与文件系统概念地图.html">概念地图</a> · <a href="../reference/02-文件系统术语表.html">术语表</a> · <a href="0001-硬盘到底长什么样.html">第 1 课</a> · 动手实验在 <code>labs/0002/</code></p>
+</footer>
+
+</body>
+</html>
